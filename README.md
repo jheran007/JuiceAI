@@ -18,7 +18,21 @@ into a desktop chat app that tracks the PRs, artifacts and files each chat produ
 
 ## Install
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+Requires [uv](https://docs.astral.sh/uv/) (it fetches Python 3.12+ for you if needed).
+
+Install the `juice` command from the latest release (macOS, Linux or Windows):
+
+```bash
+uv tool install git+https://github.com/jheran007/JuiceAI@v0.1.0
+juice version
+```
+
+Or download the `.whl` from the [Releases page](https://github.com/jheran007/JuiceAI/releases)
+and run `uv tool install ./juice-0.1.0-py3-none-any.whl`.
+
+Upgrade later with `uv tool upgrade juice`; remove with `uv tool uninstall juice`.
+
+### From source (for development)
 
 ```bash
 git clone https://github.com/jheran007/JuiceAI.git
@@ -27,7 +41,7 @@ uv sync
 uv run juice version
 ```
 
-PowerShell works the same way: `uv sync` then `uv run juice version`.
+PowerShell works the same way.
 
 ## Credentials
 
@@ -35,7 +49,7 @@ Juice never stores keys in files. It reads them from an environment variable or 
 keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service).
 
 ```bash
-uv run juice auth set anthropic      # prompts for the key, saves it to the keychain
+juice auth set anthropic             # prompts for the key, saves it to the keychain
 # or, for a single session:
 export ANTHROPIC_API_KEY=...         # PowerShell: $env:ANTHROPIC_API_KEY = "..."
 ```
@@ -49,11 +63,11 @@ export JUICE_OPENAI_COMPAT_BASE_URL=http://localhost:1234/v1   # LM Studio
 ## Usage
 
 ```bash
-uv run juice chat "Summarise README.md" -w .
-uv run juice chat "What changed in the latest Ollama release?" -m claude:sonnet
-uv run juice chat "List the files here and describe each" -m local:qwen3:32b -w ~/scripts
-uv run juice models     # Claude aliases plus whatever your local server has
-uv run juice chats      # recent chats and the resources each produced
+juice chat "Summarise README.md" -w .
+juice chat "What changed in the latest Ollama release?" -m claude:sonnet
+juice chat "List the files here and describe each" -m local:qwen3:32b -w ~/scripts
+juice models     # Claude aliases plus whatever your local server has
+juice chats      # recent chats and the resources each produced
 ```
 
 Model strings: `claude` (Claude Opus 5.5), `claude:opus|sonnet|haiku|fable`, a full Claude
@@ -77,6 +91,10 @@ uv run pytest
 ```
 
 CI runs lint and tests on Ubuntu, macOS and Windows, plus a secret scan on every push.
+
+To cut a release: bump `version` in `pyproject.toml` (and `src/juice/__init__.py`), merge,
+then push a matching tag (`git tag v0.1.1 && git push origin v0.1.1`). The Release workflow
+tests, builds and publishes the wheel and source archive to GitHub Releases.
 
 ## Docs
 
