@@ -51,9 +51,23 @@ function group(ms) {
 
 function openUrl(url) {
   if (!/^https?:\/\//i.test(url)) return;
-  if (TAURI?.opener?.openUrl) TAURI.opener.openUrl(url);
+  if (TAURI) TAURI.core.invoke("open_link", { url }).catch((e) => console.error("open_link", e));
   else window.open(url, "_blank", "noopener");
 }
+
+// Badge click: open the only link, or show a small list to pick from.
+function openResources(anchor, list) {
+  closePop();
+  if (list.length === 1) return openUrl(list[0].url);
+  const r = anchor.getBoundingClientRect();
+  const pop = h("div", { class: "menu pop", role: "menu", id: "pop", style: `left:${Math.round(r.left)}px;top:${Math.round(r.bottom + 6)}px` },
+    h("span", { class: "menu-label" }, list[0].kind === "pr" ? "Pull requests" : "Artifacts"),
+    list.map((x) => h("button", { class: "opt", type: "button", role: "menuitem", title: x.url, onclick: () => { closePop(); openUrl(x.url); } },
+      h("span", { class: "txt" }, h("span", { class: "name" }, x.kind === "pr" ? x.title : x.title.replace(/^Artifact /, "")), h("span", { class: "cmd" }, x.url.replace(/^https:\/\//, ""))))));
+  document.body.append(pop);
+  pop.querySelector(".opt")?.focus();
+}
+function closePop() { $("pop")?.remove(); }
 
 // ---------- backend (Tauri, or a small fake for UI work in a browser) ----------------------
 
@@ -102,17 +116,20 @@ function renderList() {
     const g = state.live.has(s.id) ? "Running" : group(s.started_at);
     if (g !== last) { out.push(h("div", { class: "group" }, g)); last = g; }
     const p = prs(s).length, a = arts(s).length;
-    out.push(h("button", {
-      class: `row${s.id === state.current ? " on" : ""}`, type: "button",
-      "aria-current": s.id === state.current ? "true" : null, title: "Double-click to rename",
-      onclick: () => select(s.id),
-      ondblclick: (e) => startRename(e.currentTarget, s),
-    },
-      h("span", { class: "r1" }, h("span", { class: "t" }, s.title), h("span", { class: "time" }, when(s.started_at))),
-      h("span", { class: "r2" },
+    const badge = (list, cls, word) => h("button", {
+      class: `badge${cls}`, type: "button", title: list.length === 1 ? `Open ${list[0].url}` : `Show ${plural(list.length, word)}`,
+      onclick: (e) => { e.stopPropagation(); openResources(e.currentTarget, list); },
+    }, plural(list.length, word));
+    out.push(h("div", { class: `row${s.id === state.current ? " on" : ""}` },
+      h("button", {
+        class: "row-main", type: "button", "aria-current": s.id === state.current ? "true" : null, title: "Double-click to rename",
+        onclick: () => select(s.id),
+        ondblclick: (e) => startRename(e.currentTarget, s),
+      }, h("span", { class: "r1" }, h("span", { class: "t" }, s.title), h("span", { class: "time" }, when(s.started_at)))),
+      h("span", { class: "r2", onclick: () => select(s.id) },
         state.live.has(s.id) ? h("span", { class: "live", title: "Running" }) : null,
-        p ? h("span", { class: "badge" }, plural(p, "PR")) : null,
-        a ? h("span", { class: "badge art" }, plural(a, "artifact")) : null,
+        p ? badge(prs(s), "", "PR") : null,
+        a ? badge(arts(s), " art", "artifact") : null,
         !p && !a ? h("span", { class: "cmdline" }, s.cwd.replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, "~")) : null)));
   }
   box.replaceChildren(...out);
@@ -323,7 +340,11 @@ function wire() {
   document.documentElement.classList.add(TAURI ? (/Mac/.test(navigator.userAgent) ? "mac" : "native") : "browser");
   $("launch-main").onclick = () => launch(state.settings.presets[0] || { name: "Shell", command: "" });
   $("launch-more").onclick = (e) => { e.stopPropagation(); toggleMenu(); };
-  document.addEventListener("click", (e) => { if (!$("launch-menu").contains(e.target)) toggleMenu(false); });
+  document.addEventListener("click", (e) => {
+    if (!$("launch-menu").contains(e.target)) toggleMenu(false);
+    if (!e.target.closest?.("#pop, .badge")) closePop();
+  });
+  $("list").addEventListener("scroll", closePop);
   $("settings-btn").onclick = openSettings;
   $("add-preset").onclick = () => $("presets").append(presetRow());
   $("settings").addEventListener("close", () => { if ($("settings").returnValue === "save") saveSettings(); });
@@ -332,7 +353,7 @@ function wire() {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && !e.shiftKey && e.key.toLowerCase() === "t") { e.preventDefault(); $("launch-main").click(); }
     if (mod && e.key === ",") { e.preventDefault(); openSettings(); }
-    if (e.key === "Escape") toggleMenu(false);
+    if (e.key === "Escape") { toggleMenu(false); closePop(); }
   }, true);
   new ResizeObserver(() => { const t = state.terms.get(state.current); if (t && !t.el.hidden) t.fit.fit(); }).observe($("terms"));
   be.listen("session-updated", upsert);
