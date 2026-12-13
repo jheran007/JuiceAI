@@ -1,6 +1,6 @@
 [package]
 name = "juice-desktop"
-version = "0.3.1"
+version = "0.3.2"
 description = "Juice.lab desktop app"
 authors = ["Juice"]
 license = "MIT"

@@ -32,6 +32,8 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const prs = (s) => s.resources.filter((r) => r.kind === "pr");
 const arts = (s) => s.resources.filter((r) => r.kind === "artifact");
 const glyph = (p) => (!p.command ? ">_" : p.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase());
+const active = (s) => s.resumed_at || s.started_at;
+const isClaude = (s) => /^(\S*\/)?claude(\s|$)/.test(s.command || "");
 const bytes = (x) => (x instanceof Uint8Array ? x : new Uint8Array(x));
 
 function when(ms) {
@@ -85,7 +87,7 @@ const be = TAURI ? {
 
 async function refresh() {
   const r = await be.invoke("list_sessions");
-  state.sessions = r.sessions;
+  state.sessions = r.sessions.sort((a, b) => active(b) - active(a));
   state.live = new Set(r.live);
   renderList();
 }
@@ -93,6 +95,7 @@ async function refresh() {
 function upsert(meta) {
   const i = state.sessions.findIndex((s) => s.id === meta.id);
   if (i >= 0) state.sessions[i] = meta; else state.sessions.unshift(meta);
+  state.sessions.sort((a, b) => active(b) - active(a));
   renderList();
   if (meta.id === state.current) renderHeader();
 }
@@ -113,7 +116,7 @@ function renderList() {
   const out = [];
   let last = "";
   for (const s of list) {
-    const g = state.live.has(s.id) ? "Running" : group(s.started_at);
+    const g = state.live.has(s.id) ? "Running" : group(active(s));
     if (g !== last) { out.push(h("div", { class: "group" }, g)); last = g; }
     const p = prs(s).length, a = arts(s).length;
     const badge = (list, cls, word) => h("button", {
@@ -125,12 +128,14 @@ function renderList() {
         class: "row-main", type: "button", "aria-current": s.id === state.current ? "true" : null, title: "Double-click to rename",
         onclick: () => select(s.id),
         ondblclick: (e) => startRename(e.currentTarget, s),
-      }, h("span", { class: "r1" }, h("span", { class: "t" }, s.title), h("span", { class: "time" }, when(s.started_at)))),
+      }, h("span", { class: "r1" }, h("span", { class: "t" }, s.title), h("span", { class: "time" }, when(active(s))))),
       h("span", { class: "r2", onclick: () => select(s.id) },
         state.live.has(s.id) ? h("span", { class: "live", title: "Running" }) : null,
         p ? badge(prs(s), "", "PR") : null,
         a ? badge(arts(s), " art", "artifact") : null,
-        !p && !a ? h("span", { class: "cmdline" }, s.cwd.replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, "~")) : null)));
+        !p && !a ? h("span", { class: "cmdline" }, s.cwd.replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, "~")) : null,
+        !state.live.has(s.id) ? h("button", { class: "resume", type: "button", title: "Resume this session", "aria-label": `Resume ${s.title}`,
+          onclick: (e) => { e.stopPropagation(); resume(s); } }, "↻ Resume") : null)));
   }
   box.replaceChildren(...out);
 }
@@ -190,21 +195,30 @@ function showTerm(id) {
   if (t) requestAnimationFrame(() => { t.fit.fit(); if (t.live) t.term.focus(); });
 }
 
-async function launch(preset, cwd) {
+async function launch(preset, cwd, resumeId) {
   $("welcome").hidden = true; $("terms").hidden = false;
   for (const [, o] of state.terms) o.el.hidden = true;
+  let saved = null;
+  if (resumeId) {
+    // Replace the read-only view with a live terminal that starts with the saved output.
+    const old = state.terms.get(resumeId);
+    if (old) { old.term.dispose(); old.el.remove(); state.terms.delete(resumeId); }
+    try { saved = bytes(await be.invoke("session_log", { id: resumeId })); } catch {}
+  }
   const t = makeTerm();
+  if (saved) t.term.write(saved);
   let id = null;
   const pending = [];
   let meta;
   try {
-    meta = await be.start({ name: preset.name, command: preset.command, cwd: cwd || null, cols: t.term.cols, rows: t.term.rows },
+    meta = await be.start({ name: preset.name, command: preset.command, cwd: cwd || null, resume: resumeId || null, cols: t.term.cols, rows: t.term.rows },
       (b) => (id ? t.term.write(b) : pending.push(b)));
   } catch (e) {
     t.term.write(`\r\n\x1b[31mCouldn't start ${preset.name}: ${e}\x1b[0m\r\n`);
     return;
   }
   id = meta.id;
+  if (resumeId) t.term.write("\r\n\x1b[2m--- resumed ---\x1b[0m\r\n\x1b[?25h");
   pending.forEach((b) => t.term.write(b));
   t.live = true;
   state.terms.set(id, t);
@@ -214,6 +228,8 @@ async function launch(preset, cwd) {
   upsert(meta);
   await select(id);
 }
+
+const resume = (s) => launch({ name: s.preset, command: s.command }, s.cwd, s.id);
 
 async function select(id) {
   // Drop read-only views of past sessions we're leaving; keep running terminals alive.
@@ -265,8 +281,11 @@ function renderHeader() {
   if (running) { ended.hidden = true; return; }
   ended.hidden = false;
   ended.replaceChildren(
-    h("span", { class: "grow" }, "This session has ended. Showing its saved output."),
-    h("button", { class: "btn primary", type: "button", onclick: () => launch({ name: s.preset, command: s.command }, s.cwd) }, "Run again"),
+    h("span", { class: "grow" }, isClaude(s)
+      ? "This session has ended. Resume picks up the same Claude Code conversation."
+      : "This session has ended. Resume reopens it here and runs its command again."),
+    h("button", { class: "btn primary", type: "button", onclick: () => resume(s) }, "Resume"),
+    h("button", { class: "btn", type: "button", title: "Start a fresh session with the same launcher and folder", onclick: () => launch({ name: s.preset, command: s.command }, s.cwd) }, "New session here"),
     h("button", { class: "btn danger", type: "button", onclick: () => remove(s.id) }, "Delete"));
 }
 
@@ -401,6 +420,12 @@ function fakeBackend() {
       }
     },
     async start(a, onData) {
+      if (a.resume) {
+        const m = sessions.find((s) => s.id === a.resume);
+        m.ended_at = null; m.exit_code = null; m.resumed_at = Date.now(); live.add(m.id); streams[m.id] = onData;
+        setTimeout(() => onData(enc.encode(`juice@mbp ~ % ${m.command === "claude" ? "claude --resume 3f2c…" : m.command}\r\n`)), 30);
+        return { ...m };
+      }
       const id = Math.random().toString(16).slice(2, 14);
       const meta = { id, title: a.command ? `${a.name} · ${a.command}` : a.name, preset: a.name, command: a.command, cwd: a.cwd || "/Users/juice", started_at: Date.now(), ended_at: null, exit_code: null, resources: [] };
       sessions.push(meta); live.add(id); streams[id] = onData;
