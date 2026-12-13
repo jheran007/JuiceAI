@@ -140,3 +140,11 @@ def test_pid_alive():
 
     assert _pid_alive(os.getpid())
     assert not _pid_alive(2**22 + 12345)
+
+
+def test_models_reports_unreachable_local_server(client, monkeypatch):
+    monkeypatch.setenv("JUICE_OPENAI_COMPAT_BASE_URL", "http://127.0.0.1:9/v1")
+    body = client.get("/api/models").json()
+    assert body["local"] == []
+    assert body["local_error"].startswith("no answer from the server")
+    assert [m["id"] for m in body["claude"]][0] == "claude:opus"

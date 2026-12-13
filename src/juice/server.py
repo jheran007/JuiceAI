@@ -87,6 +87,21 @@ class SecretBody(BaseModel):
     value: str
 
 
+def _local_error(exc: Exception) -> str:
+    """A short, plain reason the local server can't be listed (no raw exception text)."""
+    import openai
+
+    if isinstance(exc, openai.APIConnectionError):
+        return "no answer from the server (is it running and reachable?)"
+    if isinstance(exc, openai.NotFoundError):
+        return "HTTP 404: the URL probably needs to end in /v1"
+    if isinstance(exc, openai.AuthenticationError):
+        return "HTTP 401: the server rejected the API key"
+    if isinstance(exc, openai.APIStatusError):
+        return f"HTTP {exc.status_code} from the server"
+    return type(exc).__name__
+
+
 def _norm_model(spec: str) -> str:
     """Accept full Claude ids from older chats (claude:claude-opus-5-5) as-is."""
     return spec.strip() or "claude"
@@ -238,7 +253,7 @@ def create_app(
             for m in sorted(m.id for m in client.models.list()):
                 local.append({"id": f"local:{m}", "name": m, "note": base_url})
         except Exception as exc:  # noqa: BLE001 - shown in the picker, not fatal
-            error = f"{type(exc).__name__}: {exc}"[:300]
+            error = _local_error(exc)
         return {
             "claude": CLAUDE_MODELS,
             "local": local,
