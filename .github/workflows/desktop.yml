@@ -85,6 +85,21 @@ jobs:
           npm ci
           npx tauri build
 
+      - name: Smoke-test the sidecar inside the built macOS app
+        if: runner.os == 'macOS'
+        run: |
+          app=desktop/src-tauri/target/release/bundle/macos/Juice.app
+          codesign -dv --verbose=2 "$app/Contents/MacOS/juice-server" 2>&1 | grep -E "flags|Signature|TeamIdentifier" || true
+          export JUICE_HOME="$RUNNER_TEMP/juice-home-app"
+          "$app/Contents/MacOS/juice-server" --port 8798 > "$RUNNER_TEMP/sidecar.log" 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fs http://127.0.0.1:8798/api/health; then echo; kill %1 || true; exit 0; fi
+            sleep 1
+          done
+          echo "Bundled sidecar did not answer /api/health. Its output:" >&2
+          cat "$RUNNER_TEMP/sidecar.log" >&2
+          exit 1
+
       - uses: actions/upload-artifact@v7
         with:
           name: juice-${{ matrix.name }}
