@@ -33,6 +33,18 @@ pub struct SessionMeta {
     pub exit_code: Option<i32>,
     #[serde(default)]
     pub resources: Vec<Resource>,
+    /// Claude Code conversation id (`--session-id`), used to resume the same conversation.
+    #[serde(default)]
+    pub agent_session: Option<String>,
+    /// Last time the session was resumed; it sorts by this so resumed sessions move up.
+    #[serde(default)]
+    pub resumed_at: Option<u64>,
+}
+
+impl SessionMeta {
+    pub fn last_active(&self) -> u64 {
+        self.resumed_at.unwrap_or(self.started_at)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -109,8 +121,12 @@ impl Store {
 
     pub fn list(&self) -> Vec<SessionMeta> {
         let mut v = self.sessions.lock().unwrap().clone();
-        v.sort_by_key(|s| std::cmp::Reverse(s.started_at));
+        v.sort_by_key(|s| std::cmp::Reverse(s.last_active()));
         v
+    }
+
+    pub fn get(&self, id: &str) -> Option<SessionMeta> {
+        self.sessions.lock().unwrap().iter().find(|m| m.id == id).cloned()
     }
 
     pub fn insert(&self, meta: SessionMeta) -> std::io::Result<()> {
@@ -190,10 +206,15 @@ impl Store {
 }
 
 #[cfg(test)]
+pub fn tests_meta(id: &str) -> SessionMeta {
+    tests::meta(id)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn meta(id: &str) -> SessionMeta {
+    pub fn meta(id: &str) -> SessionMeta {
         SessionMeta {
             id: id.into(),
             title: "t".into(),
@@ -204,6 +225,8 @@ mod tests {
             ended_at: None,
             exit_code: None,
             resources: vec![],
+            agent_session: None,
+            resumed_at: None,
         }
     }
 
