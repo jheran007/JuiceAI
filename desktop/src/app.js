@@ -114,7 +114,17 @@ function savePrefs() {
 }
 
 async function loadModels() {
+  // On macOS the first read of the keychain shows a system prompt; until it's answered
+  // the server waits, so tell the user where to look instead of hanging silently.
+  const hint = setTimeout(() => {
+    $("model-name").textContent = "Waiting for keychain…";
+    setStatus("", "Allow Juice in the keychain prompt");
+  }, 4000);
   try { state.models = await api("/api/models"); } catch (e) { state.models = { claude: [], local: [], local_error: String(e) }; }
+  finally {
+    clearTimeout(hint);
+    if (/keychain/i.test($("status").textContent)) setStatus("ok", "Connected");
+  }
   if (!localStorage.getItem("provider") && state.models.default) {
     const d = normModel(state.models.default);
     state.provider = d.startsWith("local:") ? "local" : "claude";
