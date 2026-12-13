@@ -8,8 +8,10 @@ Secrets are never stored in files by Juice. They are read, in order, from:
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+from typing import Any
 
 import keyring
 from keyring.errors import KeyringError
@@ -54,6 +56,76 @@ def delete_secret(provider: str) -> None:
     keyring.delete_password(KEYRING_SERVICE, provider)
 
 
+# Settings saved in <data dir>/config.json. They are not secrets: keys stay in the keychain.
+DEFAULT_LOCAL_URL = "http://localhost:11434/v1"
+SETTINGS: dict[str, dict[str, Any]] = {
+    "openai_compat_base_url": {
+        "env": "JUICE_OPENAI_COMPAT_BASE_URL",
+        "default": DEFAULT_LOCAL_URL,
+        "help": "OpenAI-compatible endpoint for local models (Ollama, LM Studio, llama-server)",
+    },
+    "default_model": {
+        "env": "JUICE_DEFAULT_MODEL",
+        "default": "claude",
+        "help": "Model used for new chats, e.g. claude:sonnet or local:qwen3:32b",
+    },
+    "workspace": {
+        "env": "JUICE_WORKSPACE",
+        "default": "",
+        "help": "Folder the file tools may read in the desktop app (empty = your home folder)",
+    },
+}
+
+
+def config_path() -> Path:
+    return data_dir() / "config.json"
+
+
+def load_config() -> dict[str, Any]:
+    try:
+        data = json.loads(config_path().read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_config(values: dict[str, Any]) -> dict[str, Any]:
+    """Merge known settings into config.json. An empty or None value removes the setting."""
+    data = load_config()
+    for key, value in values.items():
+        if key not in SETTINGS:
+            raise KeyError(f"Unknown setting: {key}")
+        if value in (None, ""):
+            data.pop(key, None)
+        else:
+            data[key] = str(value).strip()
+    path = config_path()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return data
+
+
+def setting(key: str) -> str:
+    """Resolve a setting: environment variable, then config.json, then the default."""
+    spec = SETTINGS[key]
+    env = os.environ.get(spec["env"])
+    if env:
+        return env
+    return str(load_config().get(key) or spec["default"])
+
+
+def setting_source(key: str) -> str:
+    if os.environ.get(SETTINGS[key]["env"]):
+        return "env"
+    return "config" if load_config().get(key) else "default"
+
+
 def openai_compat_base_url() -> str:
-    """Base URL for local models. Defaults to Ollama on this machine."""
-    return os.environ.get("JUICE_OPENAI_COMPAT_BASE_URL", "http://localhost:11434/v1")
+    """Base URL for local models: env var, then config.json, then Ollama on this machine."""
+    return setting("openai_compat_base_url").rstrip("/")
+
+
+def workspace() -> Path:
+    value = setting("workspace")
+    return Path(value).expanduser() if value else Path.home()

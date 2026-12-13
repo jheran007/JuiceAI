@@ -1,0 +1,118 @@
+name: Desktop app
+
+# Builds the Juice.lab desktop app (Tauri 2 + bundled Python server) for macOS, Windows
+# and Linux. Installers are attached to each run as artifacts, and to the GitHub release
+# when a vX.Y.Z tag is pushed.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "src/**"
+      - "packaging/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest      # Apple Silicon
+            name: macos-arm64
+          - os: windows-latest
+            name: windows-x64
+          - os: ubuntu-22.04      # older glibc so the AppImage/deb run on more distros
+            name: linux-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Build the Python sidecar
+        run: |
+          uv sync --locked
+          uv run --with "pyinstaller>=6.10" python packaging/build_sidecar.py
+
+      - name: Smoke-test the sidecar
+        run: |
+          bin=$(ls desktop/src-tauri/binaries/juice-server-*)
+          export JUICE_HOME="$RUNNER_TEMP/juice-home"
+          "$bin" --port 8799 &
+          for i in $(seq 1 60); do
+            if curl -fs http://127.0.0.1:8799/api/health; then echo; kill %1 || true; exit 0; fi
+            sleep 1
+          done
+          echo "Sidecar did not answer /api/health" >&2
+          exit 1
+
+      - name: Build the app
+        working-directory: desktop
+        run: |
+          npm ci
+          npx tauri build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: juice-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg
+            desktop/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/release/bundle/deb/*.deb
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+
+  attach-to-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload installers to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # release.yml creates the release; wait for it, then attach the installers.
+          for i in $(seq 1 60); do
+            gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
+            sleep 10
+          done
+          gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber

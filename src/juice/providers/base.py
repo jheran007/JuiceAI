@@ -62,3 +62,7 @@ class Provider(ABC):
 
     @abstractmethod
     def add_tool_results(self, results: list[ToolResult]) -> None: ...
+
+    def add_assistant_text(self, text: str) -> None:
+        """Replay an earlier assistant answer (used to resume a saved chat)."""
+        raise NotImplementedError
