@@ -1,27 +1,26 @@
-// Juice.lab desktop UI. Plain JS, no build step. Talks to the bundled Python server.
+// Juice.lab: a terminal launcher. Plain JS, no build step.
+// Sessions run in real terminals on the Rust side; this file draws the sidebar and xterm.js.
 "use strict";
 
 const TAURI = window.__TAURI__;
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  base: "", token: "",
-  chats: [], chat: null, models: null,
-  provider: localStorage.getItem("provider") || "claude",
-  picks: JSON.parse(localStorage.getItem("picks") || "{}"),
-  ws: null, running: false, query: "",
+  sessions: [],            // SessionMeta[] newest first
+  live: new Set(),         // ids with a running terminal
+  current: null,           // selected session id
+  terms: new Map(),        // id -> { term, fit, el, live, keep }
+  settings: { presets: [], start_folder: "~", font_size: 13 },
+  query: "",
 };
 
 // ---------- helpers ----------------------------------------------------------------------
-
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (v == null || v === false) continue;
     if (k === "class") el.className = v;
-    else if (k === "html") el.innerHTML = v; // only ever given escaped/sanitised markup
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v === true ? "" : v);
   }
@@ -29,441 +28,369 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 
-async function api(path, opts = {}) {
-  const res = await fetch(state.base + path, {
-    ...opts,
-    headers: { "content-type": "application/json", "x-juice-token": state.token, ...(opts.headers || {}) },
-    body: opts.body && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body,
-  });
-  if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 300)}`);
-  return res.json();
-}
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const prs = (s) => s.resources.filter((r) => r.kind === "pr");
+const arts = (s) => s.resources.filter((r) => r.kind === "artifact");
+const glyph = (p) => (!p.command ? ">_" : p.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase());
+const bytes = (x) => (x instanceof Uint8Array ? x : new Uint8Array(x));
 
-function openExternal(url) {
-  if (!/^https?:\/\//i.test(url)) return;
-  if (TAURI?.opener?.openUrl) TAURI.opener.openUrl(url);
-  else window.open(url, "_blank", "noopener");
-}
-
-function when(iso) {
-  if (!iso) return "";
-  const d = new Date(iso), now = new Date();
+function when(ms) {
+  const d = new Date(ms), now = new Date();
   const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((day(now) - day(d)) / 86400000);
-  if (diff === 0) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (diff === 0) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   if (diff === 1) return "Yesterday";
   if (diff < 7) return d.toLocaleDateString([], { weekday: "short" });
   return d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-const plural = (n, w) => (n ? `${n} ${w}${n > 1 ? "s" : ""}` : "");
+function group(ms) {
+  const diff = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
+  return diff <= 0 ? "Today" : diff === 1 ? "Yesterday" : diff < 7 ? "This week" : "Earlier";
+}
 
-// Small, safe Markdown: text is escaped first, then a few patterns become tags.
-function md(src) {
-  const blocks = [];
-  let s = esc(src).replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
-    blocks.push(`<pre><code>${code.replace(/\n$/, "")}</code></pre>`);
-    return `\u0000${blocks.length - 1}\u0000`;
-  });
-  const inline = (t) => t
-    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
-    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" data-ext>$1</a>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" data-ext>$2</a>');
+function openUrl(url) {
+  if (!/^https?:\/\//i.test(url)) return;
+  if (TAURI?.opener?.openUrl) TAURI.opener.openUrl(url);
+  else window.open(url, "_blank", "noopener");
+}
+
+// ---------- backend (Tauri, or a small fake for UI work in a browser) ----------------------
+
+const be = TAURI ? {
+  invoke: (cmd, args) => TAURI.core.invoke(cmd, args),
+  start(args, onData) {
+    const ch = new TAURI.core.Channel();
+    ch.onmessage = (m) => onData(bytes(m));
+    return TAURI.core.invoke("start_session", { ...args, onData: ch });
+  },
+  listen: (ev, fn) => TAURI.event.listen(ev, (e) => fn(e.payload)),
+} : fakeBackend();
+
+// ---------- sidebar ----------------------------------------------------------------------
+
+async function refresh() {
+  const r = await be.invoke("list_sessions");
+  state.sessions = r.sessions;
+  state.live = new Set(r.live);
+  renderList();
+}
+
+function upsert(meta) {
+  const i = state.sessions.findIndex((s) => s.id === meta.id);
+  if (i >= 0) state.sessions[i] = meta; else state.sessions.unshift(meta);
+  renderList();
+  if (meta.id === state.current) renderHeader();
+}
+
+function renderList() {
+  const q = state.query.toLowerCase();
+  const list = state.sessions.filter((s) => !q || `${s.title} ${s.command} ${s.cwd} ${s.resources.map((r) => r.title).join(" ")}`.toLowerCase().includes(q));
+  const box = $("list");
+  const totalPr = state.sessions.reduce((a, s) => a + prs(s).length, 0);
+  const totalArt = state.sessions.reduce((a, s) => a + arts(s).length, 0);
+  $("totals").textContent = state.sessions.length
+    ? `${plural(state.sessions.length, "session")} · ${plural(totalPr, "PR")} · ${plural(totalArt, "artifact")}`
+    : "No sessions yet";
+  if (!list.length) {
+    box.replaceChildren(h("div", { class: "none" }, q ? "No sessions match." : "Your sessions will show here, with the PRs and artifacts each one produced."));
+    return;
+  }
   const out = [];
-  for (const para of s.split(/\n{2,}/)) {
-    const p = para.trim();
-    if (!p) continue;
-    if (/^\u0000\d+\u0000$/.test(p)) { out.push(p); continue; }
-    const lines = p.split("\n");
-    if (lines.every((l) => /^\s*([-*]|\d+\.)\s+/.test(l))) {
-      const ordered = /^\s*\d+\./.test(lines[0]);
-      const items = lines.map((l) => `<li>${inline(l.replace(/^\s*([-*]|\d+\.)\s+/, ""))}</li>`).join("");
-      out.push(ordered ? `<ol>${items}</ol>` : `<ul>${items}</ul>`);
-    } else if (/^#{1,3}\s/.test(p) && lines.length === 1) {
-      out.push(`<h3>${inline(p.replace(/^#+\s*/, ""))}</h3>`);
-    } else {
-      out.push(`<p>${lines.map(inline).join("<br>")}</p>`);
-    }
+  let last = "";
+  for (const s of list) {
+    const g = state.live.has(s.id) ? "Running" : group(s.started_at);
+    if (g !== last) { out.push(h("div", { class: "group" }, g)); last = g; }
+    const p = prs(s).length, a = arts(s).length;
+    out.push(h("button", {
+      class: `row${s.id === state.current ? " on" : ""}`, type: "button",
+      "aria-current": s.id === state.current ? "true" : null, title: "Double-click to rename",
+      onclick: () => select(s.id),
+      ondblclick: (e) => startRename(e.currentTarget, s),
+    },
+      h("span", { class: "r1" }, h("span", { class: "t" }, s.title), h("span", { class: "time" }, when(s.started_at))),
+      h("span", { class: "r2" },
+        state.live.has(s.id) ? h("span", { class: "live", title: "Running" }) : null,
+        p ? h("span", { class: "badge" }, plural(p, "PR")) : null,
+        a ? h("span", { class: "badge art" }, plural(a, "artifact")) : null,
+        !p && !a ? h("span", { class: "cmdline" }, s.cwd.replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, "~")) : null)));
   }
-  return out.join("").replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[+i]);
+  box.replaceChildren(...out);
 }
 
-// ---------- models -----------------------------------------------------------------------
-
-const CLAUDE_FULL = { "claude-opus-5-5": "claude:opus", "claude-sonnet-5-5": "claude:sonnet", "claude-haiku-5-5": "claude:haiku", "claude-fable-5-2": "claude:fable" };
-const normModel = (id) => { const [k, ...rest] = String(id || "").split(":"); const m = rest.join(":"); return k === "claude" ? (CLAUDE_FULL[m] || (m ? `claude:${m}` : "claude:opus")) : id; };
-
-function modelName(id) {
-  id = normModel(id);
-  const all = [...(state.models?.claude || []), ...(state.models?.local || [])];
-  return all.find((m) => m.id === id)?.name || id.replace(/^local:/, "");
+function startRename(row, s) {
+  const t = row.querySelector(".t");
+  if (!t) return;
+  const input = h("input", { class: "rename", value: s.title, "aria-label": "Session name" });
+  t.replaceWith(input);
+  input.focus(); input.select();
+  let finished = false;
+  const done = async (save) => {
+    if (finished) return;
+    finished = true;
+    const v = input.value.trim();
+    if (save && v && v !== s.title) await be.invoke("rename_session", { id: s.id, title: v });
+    await refresh();
+    if (s.id === state.current) renderHeader();
+  };
+  input.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
+  input.onclick = (e) => e.stopPropagation();
+  input.onblur = () => done(true);
 }
 
-function currentModel() {
-  const list = state.models?.[state.provider] || [];
-  const pick = state.picks[state.provider];
-  if (list.some((m) => m.id === pick)) return pick;
-  if (pick && state.provider === "local" && !state.models?.local?.length) return pick;
-  return list[0]?.id || (state.provider === "claude" ? "claude:opus" : "");
+// ---------- terminals --------------------------------------------------------------------
+
+const THEME = {
+  background: "#0d1117", foreground: "#e6edf3", cursor: "#6cb6ff", cursorAccent: "#0d1117",
+  selectionBackground: "rgba(56,139,253,0.35)",
+  black: "#484f58", red: "#ff7b72", green: "#3fb950", yellow: "#d29922", blue: "#58a6ff", magenta: "#bc8cff", cyan: "#39c5cf", white: "#b1bac4",
+  brightBlack: "#6e7681", brightRed: "#ffa198", brightGreen: "#56d364", brightYellow: "#e3b341", brightBlue: "#79c0ff", brightMagenta: "#d2a8ff", brightCyan: "#56d4dd", brightWhite: "#ffffff",
+};
+
+function makeTerm({ readOnly = false } = {}) {
+  const el = h("div", { class: "term" });
+  $("terms").append(el);
+  const term = new Terminal({
+    fontFamily: '"SF Mono", Menlo, "Cascadia Code", Consolas, "DejaVu Sans Mono", monospace',
+    fontSize: state.settings.font_size || 13,
+    lineHeight: 1.15, cursorBlink: !readOnly, disableStdin: readOnly, scrollback: 10000,
+    allowProposedApi: true, macOptionIsMeta: true, theme: THEME,
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((_e, url) => openUrl(url)));
+  try { term.loadAddon(new Unicode11Addon.Unicode11Addon()); term.unicode.activeVersion = "11"; } catch {}
+  term.open(el);
+  fit.fit();
+  return { term, fit, el, live: false, keep: false };
 }
 
-function savePrefs() {
-  localStorage.setItem("provider", state.provider);
-  localStorage.setItem("picks", JSON.stringify(state.picks));
+function showTerm(id) {
+  for (const [tid, t] of state.terms) t.el.hidden = tid !== id;
+  const t = id && state.terms.get(id);
+  $("welcome").hidden = !!t;
+  $("terms").hidden = !t;
+  if (t) requestAnimationFrame(() => { t.fit.fit(); if (t.live) t.term.focus(); });
 }
 
-async function loadModels() {
-  // On macOS the first read of the keychain shows a system prompt; until it's answered
-  // the server waits, so tell the user where to look instead of hanging silently.
-  const hint = setTimeout(() => {
-    $("model-name").textContent = "Waiting for keychain…";
-    setStatus("", "Allow Juice in the keychain prompt");
-  }, 4000);
-  try { state.models = await api("/api/models"); } catch (e) { state.models = { claude: [], local: [], local_error: String(e) }; }
-  finally {
-    clearTimeout(hint);
-    if (/keychain/i.test($("status").textContent)) setStatus("ok", "Connected");
+async function launch(preset, cwd) {
+  $("welcome").hidden = true; $("terms").hidden = false;
+  for (const [, o] of state.terms) o.el.hidden = true;
+  const t = makeTerm();
+  let id = null;
+  const pending = [];
+  let meta;
+  try {
+    meta = await be.start({ name: preset.name, command: preset.command, cwd: cwd || null, cols: t.term.cols, rows: t.term.rows },
+      (b) => (id ? t.term.write(b) : pending.push(b)));
+  } catch (e) {
+    t.term.write(`\r\n\x1b[31mCouldn't start ${preset.name}: ${e}\x1b[0m\r\n`);
+    return;
   }
-  if (!localStorage.getItem("provider") && state.models.default) {
-    const d = normModel(state.models.default);
-    state.provider = d.startsWith("local:") ? "local" : "claude";
-    state.picks[state.provider] = d;
+  id = meta.id;
+  pending.forEach((b) => t.term.write(b));
+  t.live = true;
+  state.terms.set(id, t);
+  t.term.onData((data) => be.invoke("write_session", { id, data }).catch(() => {}));
+  t.term.onResize(({ cols, rows }) => be.invoke("resize_session", { id, cols, rows }).catch(() => {}));
+  state.live.add(id);
+  upsert(meta);
+  await select(id);
+}
+
+async function select(id) {
+  // Drop read-only views of past sessions we're leaving; keep running terminals alive.
+  for (const [tid, t] of state.terms) {
+    if (tid !== id && !t.live && !t.keep) { t.term.dispose(); t.el.remove(); state.terms.delete(tid); }
   }
-  renderModelBar();
-}
-
-function setModel(id, { persist = true } = {}) {
-  id = normModel(id);
-  state.provider = id.startsWith("local:") ? "local" : "claude";
-  state.picks[state.provider] = id;
-  savePrefs();
-  renderModelBar();
-  if (persist && state.chat && !state.running && normModel(state.chat.model) !== id) {
-    api(`/api/chats/${state.chat.id}`, { method: "PATCH", body: { model: id } })
-      .then((c) => { state.chat.model = c.model; renderHeader(); }).catch(() => {});
+  state.current = id;
+  if (!state.terms.has(id)) {
+    const t = makeTerm({ readOnly: true });
+    state.terms.set(id, t);
+    try { t.term.write(bytes(await be.invoke("session_log", { id }))); } catch {}
   }
+  showTerm(id);
+  renderHeader();
+  renderList();
 }
 
-function renderModelBar() {
-  $("seg-claude").classList.toggle("on", state.provider === "claude");
-  $("seg-local").classList.toggle("on", state.provider === "local");
-  const id = currentModel();
-  $("model-name").textContent = id ? modelName(id) : "No local models found";
-  $("model-dot").classList.toggle("local", state.provider === "local");
-  if (!state.chat) renderHeader();
-  renderMenu();
+function onEnded(id) {
+  state.live.delete(id);
+  const t = state.terms.get(id);
+  if (t) { t.live = false; t.keep = true; t.term.options.cursorBlink = false; t.term.write("\r\n\x1b[2m[session ended]\x1b[0m\r\n\x1b[?25l"); }
+  renderList();
+  if (id === state.current) renderHeader();
 }
 
-function renderMenu() {
-  const menu = $("model-menu");
-  const isLocal = state.provider === "local";
-  const list = state.models?.[state.provider] || [];
-  const cur = currentModel();
-  menu.replaceChildren(
-    h("span", { class: "menu-label" }, isLocal ? "Local models" : "Claude models"),
-    ...list.map((m) => h("button", { class: "opt", role: "option", type: "button", "aria-selected": String(m.id === cur), onclick: () => { setModel(m.id); toggleMenu(false); } },
-      h("span", { class: "check" }, m.id === cur ? "✓" : ""),
-      h("span", { class: "txt" }, h("span", { class: "name" }, m.name), h("span", { class: "note" }, m.note)))),
-    isLocal && state.models?.local_error
-      ? h("span", { class: "foot err" }, `Can't reach ${state.models.local_url}. Check the URL in Settings. (${state.models.local_error})`)
-      : h("span", { class: "foot" }, isLocal ? `From ${state.models?.local_url || "your local server"}` : "Uses your Anthropic API key"),
-  );
+function renderHeader() {
+  const s = state.sessions.find((x) => x.id === state.current);
+  if (!s) {
+    $("title").textContent = "Juice.lab";
+    $("sub").textContent = "Start a session to open a terminal";
+    $("links").hidden = true; $("ended").hidden = true;
+    return;
+  }
+  const running = state.live.has(s.id);
+  $("title").textContent = s.title;
+  $("sub").textContent = `${s.cwd} · ${running ? "running" : s.exit_code != null ? `exited ${s.exit_code}` : "ended"} · ${new Date(s.started_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`;
+
+  const links = $("links");
+  if (s.resources.length) {
+    links.hidden = false;
+    links.replaceChildren(h("span", { class: "lbl" }, "In this session"),
+      ...[...prs(s), ...arts(s)].map((r) => h("a", {
+        class: `chip${r.kind === "artifact" ? " art" : ""}`, href: r.url, title: r.url,
+        onclick: (e) => { e.preventDefault(); openUrl(r.url); },
+      }, h("span", { class: "k" }, r.kind === "pr" ? "PR" : "Artifact"), r.kind === "pr" ? r.title : r.title.replace(/^Artifact /, ""))));
+  } else links.hidden = true;
+
+  const ended = $("ended");
+  if (running) { ended.hidden = true; return; }
+  ended.hidden = false;
+  ended.replaceChildren(
+    h("span", { class: "grow" }, "This session has ended. Showing its saved output."),
+    h("button", { class: "btn primary", type: "button", onclick: () => launch({ name: s.preset, command: s.command }, s.cwd) }, "Run again"),
+    h("button", { class: "btn danger", type: "button", onclick: () => remove(s.id) }, "Delete"));
+}
+
+async function remove(id) {
+  try { await be.invoke("delete_session", { id }); } catch (e) { return; }
+  const t = state.terms.get(id);
+  if (t) { t.term.dispose(); t.el.remove(); state.terms.delete(id); }
+  state.current = null;
+  await refresh();
+  const next = state.sessions[0];
+  if (next) await select(next.id); else { showTerm(null); renderHeader(); }
+}
+
+// ---------- launcher + welcome -----------------------------------------------------------
+
+function renderLauncher() {
+  const p = state.settings.presets;
+  $("launch-label").textContent = p[0] ? p[0].name : "Shell";
+  $("launch-menu").replaceChildren(
+    h("span", { class: "menu-label" }, "New session"),
+    ...p.map((x) => h("button", { class: "opt", type: "button", role: "menuitem", onclick: () => { toggleMenu(false); launch(x); } },
+      h("span", { class: "glyph" }, glyph(x)),
+      h("span", { class: "txt" }, h("span", { class: "name" }, x.name), h("span", { class: "cmd" }, x.command || "login shell")))),
+    h("span", { class: "foot" }, `Opens in ${state.settings.start_folder || "~"}. Edit launchers in Settings.`));
+  $("welcome").replaceChildren(
+    h("h1", {}, "Juice", h("span", {}, ".lab")),
+    h("p", {}, "Open a terminal and run your agents. Each session is saved on the left with the pull requests and artifacts it produced."),
+    h("div", { class: "cards" }, p.map((x) => h("button", { class: "card", type: "button", onclick: () => launch(x) },
+      h("span", { class: "glyph" }, glyph(x)),
+      h("span", { class: "txt" }, h("span", { class: "name" }, x.name), h("span", { class: "cmd" }, x.command || "login shell"))))));
 }
 
 function toggleMenu(open) {
-  const menu = $("model-menu");
-  open = open ?? menu.hidden;
-  menu.hidden = !open;
-  $("model-btn").setAttribute("aria-expanded", String(open));
-  if (open) { if (state.provider === "local") loadModels(); menu.querySelector(".opt")?.focus(); }
-}
-
-// ---------- chats ------------------------------------------------------------------------
-
-async function loadChats() {
-  try {
-    state.chats = await api(`/api/chats?q=${encodeURIComponent(state.query)}`);
-  } catch { state.chats = []; }
-  renderChatList();
-}
-
-function renderChatList() {
-  const list = $("chat-list");
-  if (!state.chats.length) {
-    list.replaceChildren(h("div", { class: "none" }, state.query ? "No chats match." : "No chats yet. Start one below."));
-    return;
-  }
-  list.replaceChildren(...state.chats.map((c) => {
-    const n = c.counts || {};
-    const counts = [plural(n.prs, "PR"), plural(n.artifacts, "artifact"), plural(n.files, "file"), plural(n.links, "link")].filter(Boolean).join(" · ") || modelName(c.model);
-    return h("button", { class: `chatrow${state.chat?.id === c.id ? " on" : ""}`, type: "button", onclick: () => openChat(c.id), "aria-current": state.chat?.id === c.id ? "true" : null },
-      h("span", { class: "row1" }, h("span", { class: "t" }, c.title), h("span", { class: "time" }, when(c.last_at))),
-      h("span", { class: "sub" }, counts));
-  }));
-}
-
-async function openChat(id) {
-  if (state.running) return;
-  try { state.chat = await api(`/api/chats/${id}`); } catch (e) { return showError(String(e)); }
-  setModel(state.chat.model, { persist: false });
-  renderChat();
-  renderChatList();
-  $("input").focus();
-}
-
-function newChat() {
-  if (state.running) return;
-  state.chat = null;
-  renderChat();
-  renderChatList();
-  $("input").focus();
-}
-
-// ---------- conversation -----------------------------------------------------------------
-
-function renderHeader() {
-  const c = state.chat;
-  $("chat-title").textContent = c ? c.title : "New chat";
-  const total = c ? Object.values(c.resources || {}).reduce((a, l) => a + l.length, 0) : 0;
-  $("chat-sub").textContent = c ? [modelName(c.model), total ? plural(total, "item") : ""].filter(Boolean).join(" · ") : modelName(currentModel());
-}
-
-function toolNode(t) {
-  const args = t.arguments && Object.keys(t.arguments).length
-    ? Object.values(t.arguments).map((v) => (typeof v === "string" ? v : JSON.stringify(v))).join(" ") : "";
-  return h("div", { class: `tool${t.error ? " err" : ""}`, title: JSON.stringify(t.arguments || {}) },
-    h("span", { class: "ps" }, "PS>"), h("span", { class: "cmd" }, `${t.name}${args ? "  " + args : ""}`));
-}
-
-function msgNode(m) {
-  if (m.role === "user") return h("div", { class: "msg user" }, m.text);
-  if (m.role === "tool") return toolNode(m);
-  if (m.role === "error") return h("div", { class: "msg err" }, m.text);
-  return h("div", { class: "msg bot", html: md(m.text) });
-}
-
-const IDEAS = [
-  "List the files in my Documents folder and tell me what stands out.",
-  "Find a README in my workspace and summarise it.",
-  "Explain how to deploy a hub VNet with Bicep, with a sample module.",
-  "Write a PowerShell script that checks free disk space on all drives.",
-];
-
-function renderChat() {
-  renderHeader();
-  renderInspector();
-  const box = $("messages");
-  const msgs = state.chat?.messages || [];
-  if (!msgs.length && !state.running) {
-    box.replaceChildren(h("div", { class: "empty" },
-      h("h1", {}, "Juice", h("span", {}, ".lab")),
-      h("p", {}, "Ask the agent to do something in the lab. It can read files in your workspace and fetch web pages. Pick Claude or a local model at the top."),
-      h("div", { class: "ideas" }, IDEAS.map((t) => h("button", { type: "button", onclick: () => { $("input").value = t; autosize(); $("input").focus(); } }, t)))));
-    return;
-  }
-  box.replaceChildren(...msgs.map(msgNode));
-  scrollDown();
-}
-
-function scrollDown() { const b = $("messages"); b.scrollTop = b.scrollHeight; }
-
-function addLive(node) {
-  const box = $("messages");
-  if (box.querySelector(".empty")) box.replaceChildren();
-  box.querySelector(".working")?.remove();
-  box.append(node);
-  if (state.running) box.append(h("div", { class: "working", "aria-label": "Working" }, h("i"), h("i"), h("i")));
-  scrollDown();
-}
-
-function showError(text) { addLive(h("div", { class: "msg err" }, text)); }
-
-function setRunning(on) {
-  state.running = on;
-  $("send").disabled = on;
-  $("input").placeholder = on ? "Working…" : "Ask the agent to do something in the lab";
-  if (!on) $("messages").querySelector(".working")?.remove();
-}
-
-async function send(text) {
-  text = text.trim();
-  if (!text || state.running) return;
-  const model = currentModel();
-  if (!model) return showError("No local model available. Check the local server URL in Settings, or switch to Claude.");
-  if (!state.chat) {
-    try { state.chat = await api("/api/chats", { method: "POST", body: { model } }); }
-    catch (e) { return showError(`Couldn't start a chat: ${e}`); }
-  }
-  const chatId = state.chat.id;
-  setRunning(true);
-  addLive(msgNode({ role: "user", text }));
-  $("input").value = ""; autosize();
-
-  const wsBase = state.base.replace(/^http/, "ws");
-  const ws = new WebSocket(`${wsBase}/api/chats/${chatId}/ws?token=${encodeURIComponent(state.token)}`);
-  state.ws = ws;
-  let finished = false;
-  ws.onopen = () => ws.send(JSON.stringify({ type: "send", text, model }));
-  ws.onmessage = (ev) => {
-    const e = JSON.parse(ev.data);
-    if (e.type === "text" && e.text) addLive(msgNode({ role: "assistant", text: e.text }));
-    else if (e.type === "tool") addLive(toolNode(e));
-    else if (e.type === "tool_done" && e.error) $("messages").querySelector(".tool:last-of-type")?.classList.add("err");
-    else if (e.type === "error") { finished = true; setRunning(false); showError(friendly(e.message)); ws.close(); refreshChat(chatId); }
-    else if (e.type === "done") {
-      finished = true;
-      setRunning(false);
-      if (state.chat?.id === chatId) { state.chat = e.chat; renderHeader(); renderInspector(); }
-      addLive(h("div", { class: "meta" }, `${modelName(e.chat.model)} · ${e.steps} step${e.steps > 1 ? "s" : ""} · ${e.input_tokens + e.output_tokens} tokens${e.stop === "step_limit" ? " · stopped at step limit" : ""}`));
-      ws.close();
-      loadChats();
-    }
-  };
-  ws.onclose = () => { if (!finished) { setRunning(false); showError("Lost the connection to the agent."); } };
-  loadChats();
-}
-
-async function refreshChat(id) {
-  try { const c = await api(`/api/chats/${id}`); if (state.chat?.id === id) { state.chat = c; renderHeader(); renderInspector(); } } catch {}
-  loadChats();
-}
-
-function friendly(msg) {
-  if (/AuthenticationError|api_key|x-api-key|401/i.test(msg) && /anthropic|claude/i.test(msg + currentModel()))
-    return `Claude needs an API key. Add it in Settings (gear icon, top right).\n\n${msg}`;
-  if (/APIConnectionError|ConnectError|Connection refused/i.test(msg))
-    return `Couldn't reach the model server. If this is a local model, check the URL in Settings.\n\n${msg}`;
-  if (/NotFoundError|404/.test(msg) && currentModel().startsWith("local:"))
-    return `The local server answered 404. The URL in Settings probably needs to end in /v1.\n\n${msg}`;
-  return msg;
-}
-
-// ---------- inspector --------------------------------------------------------------------
-
-const ICON_FILE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>';
-
-function renderInspector() {
-  const r = state.chat?.resources || {};
-  const total = Object.values(r).reduce((a, l) => a + l.length, 0);
-  $("insp-count").textContent = plural(total, "item") || "0 items";
-  const body = $("insp-body");
-  if (!total) {
-    body.replaceChildren(h("p", { class: "insp-empty" }, "Nothing yet. Pull requests, artifacts, files and links this chat works with will collect here."));
-    return;
-  }
-  const secs = [];
-  const sec = (title, ...kids) => h("section", { class: "sec" }, h("h2", {}, title), ...kids);
-  const link = (ref) => (/^https?:/.test(ref) ? { href: ref, onclick: (e) => { e.preventDefault(); openExternal(ref); } } : {});
-  if (r.pr?.length) secs.push(sec("Pull requests", r.pr.map((p) => h("a", { class: "res-card", ...link(p.ref) },
-    h("span", { class: "title" }, p.title), h("span", { class: "sub" }, p.ref.replace(/^https:\/\/github\.com\//, "").replace(/\/pull\/.*/, "")),
-    p.status ? h("span", { class: `pill ${/merged/i.test(p.status) ? "purple" : /fail/i.test(p.status) ? "orange" : "blue"}` }, p.status) : null))));
-  if (r.artifact?.length) secs.push(sec("Artifacts", r.artifact.map((a) => h("a", { class: "res-card", ...link(a.ref) },
-    h("span", { class: "title" }, a.title), h("span", { class: "sub" }, `${a.status || "Artifact"} · ${when(a.updated_at)}`)))));
-  if (r.file?.length) secs.push(sec("Files", h("div", { class: "files" }, r.file.map((f) => h("div", { class: "res-row", title: f.ref },
-    h("span", { html: ICON_FILE }), h("span", { class: "fname" }, f.title), h("span", { class: "status" }, f.status || ""))))));
-  if (r.link?.length) secs.push(sec("Links", r.link.map((l) => {
-    let domain = l.ref; try { domain = new URL(l.ref).hostname; } catch {}
-    return h("a", { class: "res-link", ...link(l.ref) }, h("span", { class: "lt" }, l.title), h("span", { class: "ld" }, domain));
-  })));
-  body.replaceChildren(...secs);
+  const m = $("launch-menu");
+  open = open ?? m.hidden;
+  m.hidden = !open;
+  $("launch-more").setAttribute("aria-expanded", String(open));
+  if (open) m.querySelector(".opt")?.focus();
 }
 
 // ---------- settings ---------------------------------------------------------------------
 
-async function openSettings() {
-  let cfg;
-  try { cfg = await api("/api/config"); } catch (e) { return showError(`Couldn't load settings: ${e}`); }
-  const s = cfg.settings;
-  $("set-local-url").value = s.openai_compat_base_url.source === "default" ? "" : s.openai_compat_base_url.value;
-  $("set-local-url").placeholder = s.openai_compat_base_url.source === "default" ? s.openai_compat_base_url.value : "";
-  $("set-local-src").textContent = s.openai_compat_base_url.source === "env"
-    ? "Currently overridden by the JUICE_OPENAI_COMPAT_BASE_URL environment variable." : "";
-  $("set-workspace").value = s.workspace.source === "config" ? s.workspace.value : "";
-  for (const [id, key] of [["key-anthropic", "anthropic"], ["key-local", "openai_compat"]]) {
-    $(id).textContent = cfg.secrets[key] ? "· saved" : "· not set";
-    $(id).classList.toggle("set", cfg.secrets[key]);
-  }
-  $("set-anthropic").value = ""; $("set-local-key").value = "";
-  $("set-datadir").textContent = `Data folder: ${cfg.data_dir}`;
+function presetRow(p = { name: "", command: "" }) {
+  const row = h("div", { class: "preset" },
+    h("input", { value: p.name, placeholder: "Name", "aria-label": "Launcher name" }),
+    h("input", { value: p.command, placeholder: "Command (empty = shell)", "aria-label": "Command", spellcheck: "false" }),
+    h("button", { type: "button", "aria-label": "Remove launcher", onclick: () => row.remove() }, "×"));
+  return row;
+}
+
+function openSettings() {
+  $("presets").replaceChildren(...state.settings.presets.map(presetRow));
+  $("set-folder").value = state.settings.start_folder;
+  $("set-font").value = state.settings.font_size;
   $("settings").showModal();
 }
 
 async function saveSettings() {
-  try {
-    await api("/api/config", { method: "PUT", body: { openai_compat_base_url: $("set-local-url").value.trim() || null, workspace: $("set-workspace").value.trim() || null } });
-    if ($("set-anthropic").value.trim()) await api("/api/secrets/anthropic", { method: "PUT", body: { value: $("set-anthropic").value } });
-    if ($("set-local-key").value.trim()) await api("/api/secrets/openai_compat", { method: "PUT", body: { value: $("set-local-key").value } });
-  } catch (e) { showError(`Couldn't save settings: ${e}`); }
-  $("set-anthropic").value = ""; $("set-local-key").value = "";
-  loadModels();
+  const presets = [...$("presets").children]
+    .map((r) => ({ name: r.children[0].value.trim(), command: r.children[1].value.trim() }))
+    .filter((p) => p.name);
+  const font = Math.min(24, Math.max(9, parseInt($("set-font").value, 10) || 13));
+  state.settings = await be.invoke("save_settings", { settings: { presets, start_folder: $("set-folder").value.trim() || "~", font_size: font } });
+  for (const [, t] of state.terms) { t.term.options.fontSize = font; t.fit.fit(); }
+  renderLauncher();
 }
 
 // ---------- startup ----------------------------------------------------------------------
 
-function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 200) + "px"; }
-
-function setStatus(kind, text) {
-  $("status").replaceChildren(h("span", { class: `status-dot ${kind}` }), text);
-}
-
-async function connect() {
-  if (TAURI?.core?.invoke) {
-    const info = await TAURI.core.invoke("server_info");
-    state.base = info.url; state.token = info.token;
-  } else {
-    const p = new URLSearchParams(location.search);
-    state.base = p.get("api") || "http://127.0.0.1:8765";
-    state.token = p.get("token") || "";
-  }
-  // The bundled server takes a few seconds to unpack on first launch.
-  for (let i = 0; i < 120; i++) {
-    try {
-      const r = await fetch(state.base + "/api/health");
-      if (r.ok) { const j = await r.json(); setStatus("ok", `Connected · v${j.version}`); return true; }
-    } catch {}
-    setStatus("", i < 5 ? "Starting the agent…" : "Still starting…");
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  setStatus("bad", "Agent didn't start");
-  showError("The Juice agent didn't start. Quit and reopen the app. If it keeps happening, run `juice serve` in a terminal to see the error.");
-  return false;
-}
-
 function wire() {
-  const ua = navigator.userAgent;
-  document.documentElement.classList.add(TAURI ? (/Mac/.test(ua) ? "mac" : "native") : "browser");
-  $("seg-claude").onclick = () => setModel(state.picks.claude || "claude:opus");
-  $("seg-local").onclick = () => { state.provider = "local"; savePrefs(); renderModelBar(); const id = currentModel(); if (id) setModel(id); loadModels(); };
-  $("model-btn").onclick = (e) => { e.stopPropagation(); toggleMenu(); };
-  document.addEventListener("click", (e) => { if (!$("model-menu").contains(e.target)) toggleMenu(false); });
-  $("new-btn").onclick = newChat;
+  document.documentElement.classList.add(TAURI ? (/Mac/.test(navigator.userAgent) ? "mac" : "native") : "browser");
+  $("launch-main").onclick = () => launch(state.settings.presets[0] || { name: "Shell", command: "" });
+  $("launch-more").onclick = (e) => { e.stopPropagation(); toggleMenu(); };
+  document.addEventListener("click", (e) => { if (!$("launch-menu").contains(e.target)) toggleMenu(false); });
   $("settings-btn").onclick = openSettings;
+  $("add-preset").onclick = () => $("presets").append(presetRow());
   $("settings").addEventListener("close", () => { if ($("settings").returnValue === "save") saveSettings(); });
-  $("composer").onsubmit = (e) => { e.preventDefault(); send($("input").value); };
-  $("input").addEventListener("input", autosize);
-  $("input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send($("input").value); }
-  });
-  let t;
-  $("search").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => { state.query = e.target.value; loadChats(); }, 150); });
-  $("messages").addEventListener("click", (e) => {
-    const a = e.target.closest("a[data-ext]");
-    if (a) { e.preventDefault(); openExternal(a.getAttribute("href")); }
-  });
+  $("search").addEventListener("input", (e) => { state.query = e.target.value; renderList(); });
   document.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n") { e.preventDefault(); newChat(); }
-    if ((e.metaKey || e.ctrlKey) && e.key === ",") { e.preventDefault(); openSettings(); }
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.shiftKey && e.key.toLowerCase() === "t") { e.preventDefault(); $("launch-main").click(); }
+    if (mod && e.key === ",") { e.preventDefault(); openSettings(); }
     if (e.key === "Escape") toggleMenu(false);
-  });
+  }, true);
+  new ResizeObserver(() => { const t = state.terms.get(state.current); if (t && !t.el.hidden) t.fit.fit(); }).observe($("terms"));
+  be.listen("session-updated", upsert);
+  be.listen("session-ended", onEnded);
 }
 
 (async function main() {
   wire();
-  renderModelBar();
-  renderChat();
-  if (!(await connect())) return;
-  await Promise.all([loadModels(), loadChats()]);
-  if (state.chats[0]) await openChat(state.chats[0].id);
-  else renderChat();
+  state.settings = await be.invoke("get_settings");
+  renderLauncher();
+  await refresh();
+  if (state.sessions[0]) await select(state.sessions[0].id);
+  else { showTerm(null); renderHeader(); }
 })();
+
+// ---------- browser-only fake backend (for working on the UI without Tauri) ----------------
+
+function fakeBackend() {
+  const enc = new TextEncoder();
+  const listeners = {};
+  const now = Date.now();
+  const res = (kind, url, title) => ({ kind, url, title });
+  const sessions = [
+    { id: "a1", title: "Desktop app PR", preset: "Claude Code", command: "claude", cwd: "/Users/juice/Documents/JuiceAI", started_at: now - 3600e3, ended_at: now - 3000e3, exit_code: 0,
+      resources: [res("pr", "https://github.com/jheran007/JuiceAI/pull/5", "jheran007/JuiceAI#5"), res("artifact", "https://claude.ai/artifact/Cww5jd3eTQAz6PGXPLfJU3", "Artifact Cww5jd3eTQ")] },
+    { id: "b2", title: "Bicep hub VNet", preset: "Claude Code", command: "claude", cwd: "/Users/juice/Documents/azure-lab-infra", started_at: now - 26 * 3600e3, ended_at: now - 25 * 3600e3, exit_code: 0,
+      resources: [res("pr", "https://github.com/jheran007/azure-lab-infra/pull/12", "jheran007/azure-lab-infra#12"), res("pr", "https://github.com/jheran007/azure-lab-infra/pull/13", "jheran007/azure-lab-infra#13")] },
+    { id: "c3", title: "Ollama · ollama list", preset: "Ollama", command: "ollama list", cwd: "/Users/juice", started_at: now - 3 * 86400e3, ended_at: now - 3 * 86400e3, exit_code: 0, resources: [] },
+  ];
+  const logs = { a1: "\x1b[38;5;173m✻\x1b[0m \x1b[1mWelcome to Claude Code!\x1b[0m\r\n\r\n> open a PR for the desktop app\r\n\r\n\x1b[32m●\x1b[0m Opened https://github.com/jheran007/JuiceAI/pull/5\r\n" };
+  let settings = { presets: [{ name: "Claude Code", command: "claude" }, { name: "Shell", command: "" }, { name: "Ollama", command: "ollama list" }, { name: "Hermes", command: "hermes" }, { name: "Juice agent", command: "juice --help" }], start_folder: "~", font_size: 13 };
+  const live = new Set();
+  const streams = {};
+  return {
+    async invoke(cmd, a = {}) {
+      switch (cmd) {
+        case "list_sessions": return { sessions: [...sessions].sort((x, y) => y.started_at - x.started_at), live: [...live] };
+        case "get_settings": return settings;
+        case "save_settings": settings = a.settings; return settings;
+        case "session_log": return enc.encode(logs[a.id] || "");
+        case "rename_session": sessions.find((s) => s.id === a.id).title = a.title; return null;
+        case "delete_session": sessions.splice(sessions.findIndex((s) => s.id === a.id), 1); return null;
+        case "write_session": streams[a.id]?.(enc.encode(a.data === "\r" ? "\r\n" : a.data)); return null;
+        default: return null;
+      }
+    },
+    async start(a, onData) {
+      const id = Math.random().toString(16).slice(2, 14);
+      const meta = { id, title: a.command ? `${a.name} · ${a.command}` : a.name, preset: a.name, command: a.command, cwd: a.cwd || "/Users/juice", started_at: Date.now(), ended_at: null, exit_code: null, resources: [] };
+      sessions.push(meta); live.add(id); streams[id] = onData;
+      setTimeout(() => onData(enc.encode(`juice@mbp ~ % ${a.command}\r\n`)), 30);
+      if (a.command === "claude") setTimeout(() => {
+        onData(enc.encode("\x1b[38;5;173m✻\x1b[0m \x1b[1mWelcome to Claude Code!\x1b[0m\r\n\r\n  /help for help, /status for your current setup\r\n\r\n\x1b[2m>\x1b[0m Fix the NAS backup script and open a PR\r\n\r\n\x1b[32m●\x1b[0m Read(Backup-Nas.ps1)\r\n\x1b[32m●\x1b[0m Update(Backup-Nas.ps1)  +18 −6\r\n\x1b[32m●\x1b[0m Opened https://github.com/jheran007/homelab-scripts/pull/42\r\n\r\n\x1b[2m>\x1b[0m "));
+        meta.resources.push(res("pr", "https://github.com/jheran007/homelab-scripts/pull/42", "jheran007/homelab-scripts#42"));
+        listeners["session-updated"]?.({ ...meta, resources: [...meta.resources] });
+      }, 120);
+      return meta;
+    },
+    listen(ev, fn) { listeners[ev] = fn; },
+  };
+}

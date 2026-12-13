@@ -1,7 +1,7 @@
 name: Desktop app
 
-# Builds the Juice.lab desktop app (Tauri 2 + bundled Python server) for macOS, Windows
-# and Linux. Installers are attached to each run as artifacts, and to the GitHub release
+# Builds the Juice.lab desktop app (Tauri 2 terminal launcher) for macOS, Windows and
+# Linux. Installers are attached to each run as artifacts, and to the GitHub release
 # when a vX.Y.Z tag is pushed.
 
 on:
@@ -11,10 +11,6 @@ on:
   pull_request:
     paths:
       - "desktop/**"
-      - "src/**"
-      - "packaging/**"
-      - "pyproject.toml"
-      - "uv.lock"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
 
@@ -40,10 +36,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: "3.12"
-
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -62,43 +54,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
-      - name: Build the Python sidecar
-        run: |
-          uv sync --locked
-          uv run --with "pyinstaller>=6.10" python packaging/build_sidecar.py
+      - name: Install UI dependencies
+        working-directory: desktop
+        run: npm ci && npm run vendor
 
-      - name: Smoke-test the sidecar
-        run: |
-          bin=$(ls desktop/src-tauri/binaries/juice-server-*)
-          export JUICE_HOME="$RUNNER_TEMP/juice-home"
-          "$bin" --port 8799 &
-          for i in $(seq 1 60); do
-            if curl -fs http://127.0.0.1:8799/api/health; then echo; kill %1 || true; exit 0; fi
-            sleep 1
-          done
-          echo "Sidecar did not answer /api/health" >&2
-          exit 1
+      - name: Rust tests (session store, link detection)
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
 
       - name: Build the app
         working-directory: desktop
-        run: |
-          npm ci
-          npx tauri build
-
-      - name: Smoke-test the sidecar inside the built macOS app
-        if: runner.os == 'macOS'
-        run: |
-          app=desktop/src-tauri/target/release/bundle/macos/Juice.app
-          codesign -dv --verbose=2 "$app/Contents/MacOS/juice-server" 2>&1 | grep -E "flags|Signature|TeamIdentifier" || true
-          export JUICE_HOME="$RUNNER_TEMP/juice-home-app"
-          "$app/Contents/MacOS/juice-server" --port 8798 > "$RUNNER_TEMP/sidecar.log" 2>&1 &
-          for i in $(seq 1 60); do
-            if curl -fs http://127.0.0.1:8798/api/health; then echo; kill %1 || true; exit 0; fi
-            sleep 1
-          done
-          echo "Bundled sidecar did not answer /api/health. Its output:" >&2
-          cat "$RUNNER_TEMP/sidecar.log" >&2
-          exit 1
+        run: npx tauri build
 
       - uses: actions/upload-artifact@v7
         with:

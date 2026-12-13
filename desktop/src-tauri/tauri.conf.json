@@ -1,10 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Juice",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "lab.juice.desktop",
   "build": {
-    "frontendDist": "../src"
+    "frontendDist": "../src",
+    "beforeBuildCommand": "npm run vendor",
+    "beforeDevCommand": "npm run vendor"
   },
   "app": {
     "withGlobalTauri": true,
@@ -23,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:"
     }
   },
   "bundle": {
@@ -36,10 +38,7 @@
       "appimage"
     ],
     "category": "DeveloperTool",
-    "shortDescription": "Juice.lab: homelab AI agent",
-    "externalBin": [
-      "binaries/juice-server"
-    ],
+    "shortDescription": "Juice.lab: terminal launcher for AI agents",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -50,8 +49,7 @@
     "macOS": {
       "signingIdentity": "-",
       "minimumSystemVersion": "11.0",
-      "hardenedRuntime": false,
-      "entitlements": "entitlements.plist"
+      "hardenedRuntime": false
     }
   }
 }

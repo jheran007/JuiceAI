@@ -1,91 +1,383 @@
-//! Juice.lab desktop shell. Starts the bundled Python agent server (the `juice-server`
-//! sidecar) on a free localhost port with a random token, and hands both to the web UI.
+//! Juice.lab desktop shell: a terminal launcher for Claude Code, Ollama, Hermes or any CLI.
+//!
+//! Each session is a real pseudo-terminal (PTY) running your login shell. Output streams to
+//! the xterm.js view, is saved to a log so past sessions can be reopened, and is scanned for
+//! GitHub pull request and claude.ai artifact links, which the sidebar counts per session.
 
-use std::net::TcpListener;
-use std::sync::Mutex;
+mod store;
 
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use regex::Regex;
 use serde::Serialize;
-use tauri::{Manager, RunEvent, State};
-use tauri_plugin_shell::process::{CommandChild, CommandEvent};
-use tauri_plugin_shell::ShellExt;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
-#[derive(Clone, Serialize)]
-struct ServerInfo {
-    url: String,
-    token: String,
+use store::{now_ms, Resource, SessionMeta, Settings, Store};
+
+struct Live {
+    writer: Box<dyn Write + Send>,
+    master: Box<dyn MasterPty + Send>,
+    killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
 }
 
-struct Server {
-    info: ServerInfo,
-    child: Mutex<Option<CommandChild>>,
+struct AppState {
+    store: Arc<Store>,
+    live: Arc<Mutex<HashMap<String, Live>>>,
+}
+
+#[derive(Serialize, Clone)]
+struct SessionList {
+    sessions: Vec<SessionMeta>,
+    live: Vec<String>,
+}
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+// ---- Shell and environment --------------------------------------------------------------
+
+fn default_shell() -> (String, Vec<String>) {
+    if cfg!(windows) {
+        ("powershell.exe".into(), vec!["-NoLogo".into()])
+    } else {
+        let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+            if cfg!(target_os = "macos") { "/bin/zsh".into() } else { "/bin/bash".into() }
+        });
+        // A login shell reads ~/.zprofile / ~/.bash_profile, so PATH matches Terminal.app
+        // even though apps opened from the Dock don't inherit it.
+        (shell, vec!["-l".into()])
+    }
+}
+
+fn home_dir() -> String {
+    std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_else(|_| ".".into())
+}
+
+fn expand_home(path: &str) -> String {
+    if path == "~" {
+        home_dir()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        format!("{}/{}", home_dir(), rest)
+    } else {
+        path.to_string()
+    }
+}
+
+// ---- Link detection ---------------------------------------------------------------------
+
+/// Characters that end a link (whitespace, quotes, brackets, OSC terminators, `#`, `?`, `/`).
+const END: &str = r#"(?:[\s"'<>()\[\]{},;#?/\x07\x1b]|\.\s|\.$)"#;
+
+struct Detector {
+    csi: Regex,
+    pr: Regex,
+    artifact: Regex,
+    carry: String,
+}
+
+impl Detector {
+    fn new() -> Self {
+        Detector {
+            // Remove colour/cursor codes but keep OSC 8 hyperlink targets, which hold full URLs.
+            csi: Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap(),
+            // Each link must be followed by a character that ends it, so a link still being
+            // typed or streamed ("pull/1" on its way to "pull/12") is not counted early.
+            pr: Regex::new(&format!(
+                r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+){END}"
+            ))
+            .unwrap(),
+            artifact: Regex::new(&format!(
+                r"https://claude\.ai/(?:code/)?(?:public/)?artifacts?/([A-Za-z0-9_-]{{6,}}){END}"
+            ))
+            .unwrap(),
+            carry: String::new(),
+        }
+    }
+
+    /// Returns links found in this chunk (plus the tail of the previous one, so a URL split
+    /// across two reads is still caught).
+    fn scan(&mut self, bytes: &[u8]) -> Vec<Resource> {
+        let text = format!("{}{}", self.carry, String::from_utf8_lossy(bytes));
+        let plain = self.csi.replace_all(&text, "");
+        let mut found = Vec::new();
+        for c in self.pr.captures_iter(&plain) {
+            found.push(Resource {
+                kind: "pr".into(),
+                url: format!("https://github.com/{}/{}/pull/{}", &c[1], &c[2], &c[3]),
+                title: format!("{}/{}#{}", &c[1], &c[2], &c[3]),
+            });
+        }
+        for c in self.artifact.captures_iter(&plain) {
+            let url = c[0].trim_end_matches(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'));
+            found.push(Resource {
+                kind: "artifact".into(),
+                url: url.to_string(),
+                title: format!("Artifact {}", &c[1][..c[1].len().min(10)]),
+            });
+        }
+        let keep = plain.len().saturating_sub(300);
+        let mut start = keep;
+        while !plain.is_char_boundary(start) {
+            start += 1;
+        }
+        self.carry = plain[start..].to_string();
+        found
+    }
+}
+
+// ---- Commands ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn list_sessions(state: State<AppState>) -> SessionList {
+    let live = state.live.lock().unwrap().keys().cloned().collect();
+    SessionList { sessions: state.store.list(), live }
 }
 
 #[tauri::command]
-fn server_info(server: State<Server>) -> ServerInfo {
-    server.info.clone()
+fn get_settings(state: State<AppState>) -> Settings {
+    state.store.settings()
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .unwrap_or(8765)
+#[tauri::command]
+fn save_settings(state: State<AppState>, settings: Settings) -> Result<Settings, String> {
+    state.store.save_settings(&settings).map_err(err)?;
+    Ok(state.store.settings())
+}
+
+#[tauri::command]
+fn session_log(state: State<AppState>, id: String) -> Result<tauri::ipc::Response, String> {
+    Ok(tauri::ipc::Response::new(state.store.read_log(&id).map_err(err)?))
+}
+
+#[tauri::command]
+fn rename_session(app: AppHandle, state: State<AppState>, id: String, title: String) -> Result<(), String> {
+    let meta = state.store.update(&id, |m| m.title = title.trim().chars().take(120).collect()).map_err(err)?;
+    let _ = app.emit("session-updated", meta);
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_session(state: State<AppState>, id: String) -> Result<(), String> {
+    if state.live.lock().unwrap().contains_key(&id) {
+        return Err("End the session before deleting it.".into());
+    }
+    state.store.delete(&id).map_err(err)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+fn start_session(
+    app: AppHandle,
+    state: State<AppState>,
+    name: String,
+    command: String,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+    on_data: Channel<InvokeResponseBody>,
+) -> Result<SessionMeta, String> {
+    let settings = state.store.settings();
+    let cwd = expand_home(cwd.as_deref().filter(|c| !c.is_empty()).unwrap_or(&settings.start_folder));
+    let cwd = if std::path::Path::new(&cwd).is_dir() { cwd } else { home_dir() };
+
+    let pty = native_pty_system()
+        .openpty(PtySize { rows: rows.max(5), cols: cols.max(20), pixel_width: 0, pixel_height: 0 })
+        .map_err(err)?;
+    let (shell, args) = default_shell();
+    let mut cmd = CommandBuilder::new(&shell);
+    cmd.args(&args);
+    cmd.cwd(&cwd);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "Juice");
+    if std::env::var("LANG").map(|l| l.is_empty()).unwrap_or(true) {
+        cmd.env("LANG", "en_US.UTF-8");
+    }
+    let mut child: Box<dyn Child + Send + Sync> = pty.slave.spawn_command(cmd).map_err(err)?;
+    drop(pty.slave);
+    let killer = child.clone_killer();
+    let mut reader = pty.master.try_clone_reader().map_err(err)?;
+    let writer = pty.master.take_writer().map_err(err)?;
+
+    let title = if command.trim().is_empty() { name.clone() } else { format!("{} · {}", name, command.trim()) };
+    let meta = SessionMeta {
+        id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+        title: title.chars().take(120).collect(),
+        preset: name,
+        command: command.trim().to_string(),
+        cwd,
+        started_at: now_ms(),
+        ended_at: None,
+        exit_code: None,
+        resources: vec![],
+    };
+    state.store.insert(meta.clone()).map_err(err)?;
+
+    state.live.lock().unwrap().insert(meta.id.clone(), Live { writer, master: pty.master, killer });
+
+    // Output pump: terminal view, log file, link detection.
+    let id = meta.id.clone();
+    let store = state.store.clone();
+    let app2 = app.clone();
+    let live_for_cmd = state.live.clone();
+    // Typed into the shell once it has printed something (its prompt), so the shell stays
+    // open when the command exits and the command isn't echoed twice.
+    let mut pending_cmd = (!meta.command.is_empty())
+        .then(|| format!("{}{}", meta.command, if cfg!(windows) { "\r" } else { "\n" }));
+    std::thread::spawn(move || {
+        let mut detector = Detector::new();
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let chunk = &buf[..n];
+                    let _ = on_data.send(InvokeResponseBody::Raw(chunk.to_vec()));
+                    if let Some(cmd) = pending_cmd.take() {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        if let Some(s) = live_for_cmd.lock().unwrap().get_mut(&id) {
+                            let _ = s.writer.write_all(cmd.as_bytes());
+                            let _ = s.writer.flush();
+                        }
+                    }
+                    store.append_log(&id, chunk);
+                    let found = detector.scan(chunk);
+                    if !found.is_empty() {
+                        if let Ok(Some(meta)) = store.add_resources(&id, found) {
+                            let _ = app2.emit("session-updated", meta);
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    // Exit watcher.
+    let id = meta.id.clone();
+    let store = state.store.clone();
+    let live = state.live.clone();
+    std::thread::spawn(move || {
+        let code = child.wait().map(|s| s.exit_code() as i32).ok();
+        live.lock().unwrap().remove(&id);
+        if let Ok(meta) = store.update(&id, |m| {
+            m.ended_at = Some(now_ms());
+            m.exit_code = code;
+        }) {
+            let _ = app.emit("session-updated", meta);
+        }
+        let _ = app.emit("session-ended", id);
+    });
+
+    Ok(meta)
+}
+
+#[tauri::command]
+fn write_session(state: State<AppState>, id: String, data: String) -> Result<(), String> {
+    let mut live = state.live.lock().unwrap();
+    let s = live.get_mut(&id).ok_or("Session has ended")?;
+    s.writer.write_all(data.as_bytes()).map_err(err)?;
+    s.writer.flush().map_err(err)
+}
+
+#[tauri::command]
+fn resize_session(state: State<AppState>, id: String, cols: u16, rows: u16) -> Result<(), String> {
+    let live = state.live.lock().unwrap();
+    if let Some(s) = live.get(&id) {
+        s.master
+            .resize(PtySize { rows: rows.max(5), cols: cols.max(20), pixel_width: 0, pixel_height: 0 })
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn end_session(state: State<AppState>, id: String) -> Result<(), String> {
+    if let Some(s) = state.live.lock().unwrap().get_mut(&id) {
+        s.killer.kill().map_err(err)?;
+    }
+    Ok(())
 }
 
 pub fn run() {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![server_info])
         .setup(|app| {
-            // For UI development: point at a server you started yourself with `juice serve`.
-            if let Ok(url) = std::env::var("JUICE_SERVER_URL") {
-                let token = std::env::var("JUICE_SERVER_TOKEN").unwrap_or_default();
-                app.manage(Server { info: ServerInfo { url, token }, child: Mutex::new(None) });
-                return Ok(());
-            }
-
-            let port = free_port();
-            let pid = std::process::id().to_string();
-            let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
-            let (mut rx, child) = app
-                .shell()
-                .sidecar("juice-server")?
-                .args(["--port", &port.to_string(), "--parent-pid", &pid])
-                .env("JUICE_SERVER_TOKEN", &token)
-                .spawn()?;
-
-            // Forward the server's output to our stderr (visible when run from a terminal).
-            tauri::async_runtime::spawn(async move {
-                while let Some(event) = rx.recv().await {
-                    match event {
-                        CommandEvent::Stdout(line) | CommandEvent::Stderr(line) => {
-                            eprintln!("[juice-server] {}", String::from_utf8_lossy(&line).trim_end());
-                        }
-                        CommandEvent::Terminated(status) => {
-                            eprintln!("[juice-server] exited: {:?}", status.code);
-                        }
-                        _ => {}
-                    }
-                }
-            });
-
-            app.manage(Server {
-                info: ServerInfo { url: format!("http://127.0.0.1:{port}"), token },
-                child: Mutex::new(Some(child)),
-            });
+            let dir = app.path().app_data_dir()?;
+            let store = Store::open(dir)?;
+            app.manage(AppState { store: Arc::new(store), live: Arc::new(Mutex::new(HashMap::new())) });
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            list_sessions,
+            get_settings,
+            save_settings,
+            session_log,
+            rename_session,
+            delete_session,
+            start_session,
+            write_session,
+            resize_session,
+            end_session
+        ])
         .build(tauri::generate_context!())
         .expect("error while building Juice.lab");
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
-            if let Some(server) = handle.try_state::<Server>() {
-                if let Some(child) = server.child.lock().unwrap().take() {
-                    let _ = child.kill();
+            // Close every terminal when the app quits.
+            if let Some(state) = handle.try_state::<AppState>() {
+                for (_, mut s) in state.live.lock().unwrap().drain() {
+                    let _ = s.killer.kill();
                 }
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_pr_and_artifact_links_through_colour_codes_and_split_reads() {
+        let mut d = Detector::new();
+        let a = d.scan(b"Opened \x1b[1;34mhttps://github.com/jheran007/JuiceAI/pull/5\x1b[0m and https://claude.ai/art");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].title, "jheran007/JuiceAI#5");
+        let b = d.scan(b"ifact/Cww5jd3eTQAz6PGXPLfJU3 done");
+        assert!(b.iter().any(|r| r.kind == "artifact" && r.url.ends_with("Cww5jd3eTQAz6PGXPLfJU3")));
+    }
+
+    #[test]
+    fn ignores_links_still_being_typed() {
+        let mut d = Detector::new();
+        let mut all = Vec::new();
+        for ch in "echo https://github.com/o/r/pull/123 https://claude.ai/artifact/abcdefgh123\r\n".bytes() {
+            all.extend(d.scan(&[ch]));
+        }
+        all.dedup();
+        let urls: Vec<_> = all.iter().map(|r| r.url.as_str()).collect();
+        assert!(urls.contains(&"https://github.com/o/r/pull/123"));
+        assert!(urls.contains(&"https://claude.ai/artifact/abcdefgh123"));
+        assert!(!urls.iter().any(|u| u.ends_with("/pull/1") || u.ends_with("/pull/12")));
+        assert!(!urls.iter().any(|u| u.ends_with("abcdefgh12")));
+    }
+
+    #[test]
+    fn finds_osc8_hyperlink_targets() {
+        let mut d = Detector::new();
+        let found = d.scan(b"\x1b]8;;https://github.com/o/r/pull/12\x07PR #12\x1b]8;;\x07");
+        assert_eq!(found[0].url, "https://github.com/o/r/pull/12");
+    }
+
+    #[test]
+    fn expands_home() {
+        assert!(expand_home("~/x").ends_with("/x"));
+        assert_eq!(expand_home("/tmp"), "/tmp");
+    }
 }

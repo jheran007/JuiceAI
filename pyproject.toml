@@ -1,6 +1,6 @@
 [project]
 name = "juice"
-version = "0.2.0"
+version = "0.3.0"
 description = "Juice: a cross-platform homelab AI agent harness (Claude + local models, MCP tools, desktop chat app)"
 readme = "README.md"
 license = "MIT"
@@ -41,7 +41,6 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S"]
-"packaging/*" = ["S603", "S607"]  # build script runs fixed commands
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
