@@ -2,18 +2,20 @@
 
 Juice is a self-hosted AI agent harness for the homelab. It runs the same on macOS, Windows
 and Linux, talks to both Claude and local models (Ollama, LM Studio, llama-server), and
-comes as a desktop chat app, **Juice.lab**, plus a `juice` command line tool.
+comes as **Juice.lab**, a desktop terminal launcher for Claude Code, Ollama, Hermes and
+other agent CLIs, plus its own `juice` command line agent.
 
-> Status: **v0.2**. The desktop app, agent loop and CLI work today; MCP tools (which fill
-> in PRs and artifacts per chat), workflows and the sandbox come next. See the
-> [roadmap](docs/plan.md).
+> Status: **v0.3**. The desktop launcher, agent loop and CLI work today; MCP tools,
+> workflows and the sandbox come next. See the [roadmap](docs/plan.md).
 
 ## Desktop app (Juice.lab)
 
-Three panes: your chats, the conversation, and an **In this chat** panel listing the pull
-requests, artifacts, files and links each chat touched. Switch between **Claude** and
-**Local** at the top and pick a model for each. Settings (gear icon) hold the local server
-URL and your API keys (saved to the OS keychain).
+A terminal launcher for your AI agents. The main pane is a real terminal; open a session
+with **Claude Code**, **Ollama**, **Hermes**, the **Juice** agent or a plain shell from the
+button at the top right (edit the launchers in Settings). The left pane keeps every session,
+newest first, with a count of the **pull requests** and **claude.ai artifacts** it produced,
+picked up from links that appear in the terminal. Click a past session to read its output
+again or **Run again** in the same folder.
 
 Download the installer for your OS from the latest
 [Desktop app workflow run](https://github.com/jheran007/JuiceAI/actions/workflows/desktop.yml)
@@ -29,12 +31,10 @@ The app is not signed with an Apple or Microsoft certificate yet. On macOS, if i
 app "is damaged" or "can't be opened", run `xattr -cr /Applications/Juice.app` once. On
 Windows, choose **More info → Run anyway** in SmartScreen.
 
-The app bundles its own copy of the Juice engine, so it does not need Python or the CLI. It
-shares chats, settings and keychain entries with the CLI.
-
-How it fits together: the Tauri 2 shell (`desktop/`) starts the bundled Python server
-(`juice-server`) on a random localhost port with a random token, and the web UI talks to it
-over REST and a WebSocket per chat. See [docs/design.md](docs/design.md).
+Sessions run in your login shell (zsh/bash on macOS and Linux, PowerShell on Windows), so
+the tools on your `PATH` in Terminal work here too. History is stored in the app's data
+folder (`~/Library/Application Support/lab.juice.desktop` on macOS). See
+[docs/design.md](docs/design.md).
 
 ## What works now
 
@@ -135,13 +135,13 @@ Desktop app development (needs Rust and Node 22; on Linux also the WebKitGTK pac
 listed in `.github/workflows/desktop.yml`):
 
 ```bash
-uv run --with pyinstaller python packaging/build_sidecar.py   # bundles the Python server
 cd desktop && npm ci && npx tauri dev
+cd src-tauri && cargo test        # session store and link detection
 ```
 
-To work on the UI alone, run `juice serve` and open `desktop/src/index.html` through any
-static server (for example `python -m http.server -d desktop/src 5500`), then browse to
-`http://localhost:5500/?api=http://127.0.0.1:8765`.
+To work on the UI alone, run `npm run vendor` and serve `desktop/src` with any static
+server (for example `python -m http.server -d desktop/src 5500`). In a plain browser the
+UI uses a small fake backend with sample sessions.
 
 To cut a release: bump `version` in `pyproject.toml` (and `src/juice/__init__.py`), merge,
 then push a matching tag (`git tag v0.1.1 && git push origin v0.1.1`). The Release workflow

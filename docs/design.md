@@ -48,23 +48,38 @@ Tauri 2 so the same app ships on macOS, Windows and Linux.
 Data lives in the `resources` table (`src/juice/store.py`); the app subscribes over a
 WebSocket so the panel and streamed replies update live.
 
-## How it runs (v0.2)
+## v0.3: terminal launcher
+
+After trying v0.2, Juice asked for a different app: the main pane is a terminal where they
+run Claude Code, Ollama, Hermes and similar CLIs, and the left pane lists session history
+with the number of PRs and artifacts each session produced. The chat UI above is kept here
+for reference only.
 
 ```
-Juice.app (Tauri 2, Rust)  --spawns-->  juice-server (bundled Python, PyInstaller)
-   web UI in desktop/src   <--REST + WebSocket on 127.0.0.1:<random port>-->  FastAPI
-                                                     |
-                                       agent loop, providers, SQLite store, keychain
++-----------------+-------------------------------------------------------------+
+| Juice.lab       | Claude Code · claude              [+ Claude Code | v] [gear]|
+|                 | ~/Documents/JuiceAI · running                               |
++-----------------+-------------------------------------------------------------+
+| Search sessions | IN THIS SESSION  (PR jheran007/JuiceAI#5) (Artifact Cww5..) |
+| RUNNING         |-------------------------------------------------------------|
+| > Claude Code   | juice@mbp JuiceAI % claude                                  |
+|   (1 PR)        | * Welcome to Claude Code!                                   |
+| TODAY           | > open a PR for the desktop app                             |
+|   Bicep VNet    | * Opened https://github.com/jheran007/JuiceAI/pull/5        |
+|   (2 PRs)       |                                                             |
+| (J) Juice       |                                                             |
++-----------------+-------------------------------------------------------------+
 ```
 
-- On launch the Rust shell picks a free localhost port and a random token, starts the
-  `juice-server` sidecar with them, and gives both to the UI (`server_info` command).
-  Every request must carry the token, so other local programs and web pages can't use it.
-- The sidecar exits when the app does (it watches the app's process ID).
-- REST: `/api/chats` (list, search, create, rename, delete), `/api/chats/{id}` (messages
-  and resources), `/api/models`, `/api/config`, `/api/secrets/{provider}`.
-- WebSocket `/api/chats/{id}/ws`: the UI sends `{"type":"send","text":..,"model":..}` and
-  gets `started`, `text`, `tool`, `tool_done`, then `done` (with the updated chat) or `error`.
-- Switching model mid-chat replays the saved conversation into the new provider.
-- v0.2 limits: replies arrive per agent step, not token by token; the inspector fills with
-  files the agent read and links it fetched. PRs and artifacts arrive with MCP tools (P2).
+How it works:
+
+- Rust (`desktop/src-tauri/src/lib.rs`) opens a pseudo-terminal per session with
+  `portable-pty`, runs the login shell and types the launcher's command once the shell has
+  printed its prompt, so the shell stays open when the command exits.
+- Output streams to xterm.js over a Tauri channel, is appended to `logs/<id>.log`, and is
+  scanned for `github.com/<owner>/<repo>/pull/<n>` and `claude.ai/artifact/<id>` links
+  (colour codes stripped, OSC 8 hyperlink targets kept, a link only counts once complete).
+- `sessions.json` holds each session's title, launcher, folder, times, exit code and links.
+  Double-click a session to rename it. Past sessions replay their saved output.
+- Launchers and the start folder live in `settings.json` and are edited in Settings.
+- No Python or network service is involved; the `juice` CLI is just one of the launchers.
