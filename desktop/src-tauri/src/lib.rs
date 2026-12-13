@@ -276,6 +276,16 @@ fn start_session(
     Ok(meta)
 }
 
+/// Opens a web link in the default browser. Only http(s) links are allowed.
+#[tauri::command]
+fn open_link(app: AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only web links can be opened".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(err)
+}
+
 #[tauri::command]
 fn write_session(state: State<AppState>, id: String, data: String) -> Result<(), String> {
     let mut live = state.live.lock().unwrap();
@@ -322,7 +332,8 @@ pub fn run() {
             start_session,
             write_session,
             resize_session,
-            end_session
+            end_session,
+            open_link
         ])
         .build(tauri::generate_context!())
         .expect("error while building Juice.lab");

@@ -57,7 +57,9 @@ input::placeholder { color: var(--muted); }
 .search input { border: 0; background: transparent; outline: none; font-size: 13px; flex: 1; min-width: 0; }
 .list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
 .group { font-size: 11px; font-weight: 600; color: var(--muted); padding: 10px 10px 4px; text-transform: uppercase; letter-spacing: 0.04em; }
-.row { position: relative; display: flex; flex-direction: column; gap: 4px; text-align: left; border: 0; border-radius: 8px; padding: 9px 10px; min-height: 44px; width: 100%; background: transparent; }
+.row { position: relative; display: flex; flex-direction: column; gap: 4px; border-radius: 8px; padding: 9px 10px; min-height: 44px; width: 100%; cursor: pointer; }
+.row-main { display: block; text-align: left; border: 0; background: transparent; padding: 0; width: 100%; color: inherit; }
+.row-main:focus-visible { outline-offset: 4px; }
 .row:hover { background: var(--hover); }
 .row.on { background: var(--accent); color: #fff; }
 .row .r1 { display: flex; align-items: baseline; gap: 8px; }
@@ -66,7 +68,11 @@ input::placeholder { color: var(--muted); }
 .row .r2 { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); min-width: 0; }
 .row.on .time, .row.on .r2 { color: #fff; }
 .live { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; box-shadow: 0 0 0 3px rgba(63, 185, 80, 0.18); }
-.badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(56, 139, 253, 0.16); color: #79b8ff; flex-shrink: 0; }
+.badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 0; background: rgba(56, 139, 253, 0.16); color: #79b8ff; flex-shrink: 0; cursor: pointer; }
+.badge:hover { background: rgba(56, 139, 253, 0.3); text-decoration: underline; }
+.badge.art:hover { background: rgba(163, 113, 247, 0.32); }
+.row.on .badge:hover { background: rgba(255, 255, 255, 0.35); }
+.menu.pop { position: fixed; right: auto; width: 320px; z-index: 50; }
 .badge.art { background: rgba(163, 113, 247, 0.18); color: #c4a5ff; }
 .row.on .badge { background: rgba(255, 255, 255, 0.2); color: #fff; }
 .row .cmdline { font-family: var(--mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
