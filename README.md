@@ -1,11 +1,40 @@
 # Juice
 
 Juice is a self-hosted AI agent harness for the homelab. It runs the same on macOS, Windows
-and Linux, talks to both Claude and local models (Ollama, LM Studio), and is built to grow
-into a desktop chat app that tracks the PRs, artifacts and files each chat produces.
+and Linux, talks to both Claude and local models (Ollama, LM Studio, llama-server), and
+comes as a desktop chat app, **Juice.lab**, plus a `juice` command line tool.
 
-> Status: **v0.1, phase 1** of the [roadmap](docs/plan.md). The agent loop and CLI work
-> today; MCP tools, the desktop app, workflows and the sandbox come next.
+> Status: **v0.2**. The desktop app, agent loop and CLI work today; MCP tools (which fill
+> in PRs and artifacts per chat), workflows and the sandbox come next. See the
+> [roadmap](docs/plan.md).
+
+## Desktop app (Juice.lab)
+
+Three panes: your chats, the conversation, and an **In this chat** panel listing the pull
+requests, artifacts, files and links each chat touched. Switch between **Claude** and
+**Local** at the top and pick a model for each. Settings (gear icon) hold the local server
+URL and your API keys (saved to the OS keychain).
+
+Download the installer for your OS from the latest
+[Desktop app workflow run](https://github.com/jheran007/JuiceAI/actions/workflows/desktop.yml)
+(Artifacts section) or from a release:
+
+| OS | File |
+| --- | --- |
+| macOS (Apple Silicon) | `Juice_<version>_aarch64.dmg` |
+| Windows | `Juice_<version>_x64-setup.exe` |
+| Linux | `.AppImage` or `.deb` |
+
+The app is not signed with an Apple or Microsoft certificate yet. On macOS, if it says the
+app "is damaged" or "can't be opened", run `xattr -cr /Applications/Juice.app` once. On
+Windows, choose **More info → Run anyway** in SmartScreen.
+
+The app bundles its own copy of the Juice engine, so it does not need Python or the CLI. It
+shares chats, settings and keychain entries with the CLI.
+
+How it fits together: the Tauri 2 shell (`desktop/`) starts the bundled Python server
+(`juice-server`) on a random localhost port with a random token, and the web UI talks to it
+over REST and a WebSocket per chat. See [docs/design.md](docs/design.md).
 
 ## What works now
 
@@ -54,10 +83,13 @@ juice auth set anthropic             # prompts for the key, saves it to the keyc
 export ANTHROPIC_API_KEY=...         # PowerShell: $env:ANTHROPIC_API_KEY = "..."
 ```
 
-Local models need no key. Point Juice at your server if it is not Ollama on this machine:
+Local models usually need no key (llama-server with `--api-key` does:
+`juice auth set openai_compat`). Point Juice at your server if it is not Ollama on this
+machine. This is saved in Juice's config file, so every shell and the desktop app use it:
 
 ```bash
-export JUICE_OPENAI_COMPAT_BASE_URL=http://localhost:1234/v1   # LM Studio
+juice config set openai_compat_base_url http://localhost:1234/v1   # LM Studio
+juice config show
 ```
 
 ## Usage
@@ -75,10 +107,16 @@ model id after `claude:`, or `local:<model name>`.
 
 ## Configuration
 
-| Variable | Default | Purpose |
+Settings live in `config.json` in the data folder (`juice config show` prints the path).
+Change them with `juice config set <key> <value>` or in the desktop app's Settings.
+An environment variable, if set, wins over the file.
+
+| Setting / variable | Default | Purpose |
 | --- | --- | --- |
+| `openai_compat_base_url` / `JUICE_OPENAI_COMPAT_BASE_URL` | `http://localhost:11434/v1` | Local model server |
+| `default_model` / `JUICE_DEFAULT_MODEL` | `claude` | Model for new chats in the app |
+| `workspace` / `JUICE_WORKSPACE` | home folder | Folder the app's file tools may read |
 | `ANTHROPIC_API_KEY` | keychain | Claude API key |
-| `JUICE_OPENAI_COMPAT_BASE_URL` | `http://localhost:11434/v1` | Local model server |
 | `JUICE_HOME` | per-user data folder | Where `juice.db` lives |
 | `JUICE_ALLOW_PRIVATE_HTTP` | unset | Set to `1` to let `http_get` reach LAN addresses |
 
@@ -91,6 +129,19 @@ uv run pytest
 ```
 
 CI runs lint and tests on Ubuntu, macOS and Windows, plus a secret scan on every push.
+The Desktop app workflow builds the installers for all three.
+
+Desktop app development (needs Rust and Node 22; on Linux also the WebKitGTK packages
+listed in `.github/workflows/desktop.yml`):
+
+```bash
+uv run --with pyinstaller python packaging/build_sidecar.py   # bundles the Python server
+cd desktop && npm ci && npx tauri dev
+```
+
+To work on the UI alone, run `juice serve` and open `desktop/src/index.html` through any
+static server (for example `python -m http.server -d desktop/src 5500`), then browse to
+`http://localhost:5500/?api=http://127.0.0.1:8765`.
 
 To cut a release: bump `version` in `pyproject.toml` (and `src/juice/__init__.py`), merge,
 then push a matching tag (`git tag v0.1.1 && git push origin v0.1.1`). The Release workflow

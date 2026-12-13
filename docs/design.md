@@ -47,3 +47,24 @@ Tauri 2 so the same app ships on macOS, Windows and Linux.
 
 Data lives in the `resources` table (`src/juice/store.py`); the app subscribes over a
 WebSocket so the panel and streamed replies update live.
+
+## How it runs (v0.2)
+
+```
+Juice.app (Tauri 2, Rust)  --spawns-->  juice-server (bundled Python, PyInstaller)
+   web UI in desktop/src   <--REST + WebSocket on 127.0.0.1:<random port>-->  FastAPI
+                                                     |
+                                       agent loop, providers, SQLite store, keychain
+```
+
+- On launch the Rust shell picks a free localhost port and a random token, starts the
+  `juice-server` sidecar with them, and gives both to the UI (`server_info` command).
+  Every request must carry the token, so other local programs and web pages can't use it.
+- The sidecar exits when the app does (it watches the app's process ID).
+- REST: `/api/chats` (list, search, create, rename, delete), `/api/chats/{id}` (messages
+  and resources), `/api/models`, `/api/config`, `/api/secrets/{provider}`.
+- WebSocket `/api/chats/{id}/ws`: the UI sends `{"type":"send","text":..,"model":..}` and
+  gets `started`, `text`, `tool`, `tool_done`, then `done` (with the updated chat) or `error`.
+- Switching model mid-chat replays the saved conversation into the new provider.
+- v0.2 limits: replies arrive per agent step, not token by token; the inspector fills with
+  files the agent read and links it fetched. PRs and artifacts arrive with MCP tools (P2).

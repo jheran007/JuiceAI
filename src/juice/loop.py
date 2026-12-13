@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -52,7 +53,7 @@ def run_agent(
 
         results: list[ToolResult] = []
         for call in turn.tool_calls:
-            emit("tool", f"{call.name} {call.arguments}")
+            emit("tool", json.dumps({"name": call.name, "arguments": call.arguments}))
             tool = by_name.get(call.name)
             try:
                 if tool is None:
@@ -65,10 +66,27 @@ def run_agent(
             results.append(ToolResult(call.id, output, is_error))
             if store and chat_id:
                 store.add_tool_call(chat_id, call.name, call.arguments, output, is_error)
-                if call.name == "http_get" and not is_error:
-                    url = str(call.arguments.get("url", ""))
-                    store.upsert_resource(chat_id, "link", url, url)
+                # Also kept in the message timeline so the chat view shows it in order.
+                store.add_message(
+                    chat_id,
+                    "tool",
+                    json.dumps({"name": call.name, "arguments": call.arguments, "error": is_error}),
+                )
+                _record_resource(store, chat_id, call.name, call.arguments, is_error)
+            emit("tool_done", json.dumps({"name": call.name, "error": is_error}))
         provider.add_tool_results(results)
 
     text = turn.text if turn else ""
     return RunResult(text, max_steps, "step_limit", *totals)
+
+
+def _record_resource(store: Store, chat_id: str, name: str, args: dict, is_error: bool) -> None:
+    """Track what a chat touched, for the app's "In this chat" panel."""
+    if is_error:
+        return
+    if name == "http_get":
+        url = str(args.get("url", ""))
+        store.upsert_resource(chat_id, "link", url, url)
+    elif name == "read_file":
+        path = str(args.get("path", ""))
+        store.upsert_resource(chat_id, "file", path, path, "read")

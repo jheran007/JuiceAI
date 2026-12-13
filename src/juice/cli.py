@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 import typer
 
 from juice import __version__
-from juice.config import data_dir, delete_secret, set_secret
+from juice.config import (
+    SETTINGS,
+    config_path,
+    data_dir,
+    delete_secret,
+    save_config,
+    set_secret,
+    setting,
+    setting_source,
+)
 from juice.loop import run_agent
 from juice.providers import make_provider
 from juice.store import Store
@@ -16,6 +27,8 @@ from juice.tools import default_tools
 app = typer.Typer(help="Juice: a homelab AI agent harness.", no_args_is_help=True)
 auth_app = typer.Typer(help="Store API keys in the OS keychain.")
 app.add_typer(auth_app, name="auth")
+config_app = typer.Typer(help="Show or change saved settings (config.json).")
+app.add_typer(config_app, name="config")
 
 
 def _store() -> Store:
@@ -47,7 +60,8 @@ def chat(
 
     def on_event(kind: str, text: str) -> None:
         if kind == "tool":
-            typer.secho(f"  > {text}", fg=typer.colors.BRIGHT_BLACK)
+            call = json.loads(text)
+            typer.secho(f"  > {call['name']} {call['arguments']}", fg=typer.colors.BRIGHT_BLACK)
 
     try:
         result = run_agent(
@@ -94,6 +108,43 @@ def chats(limit: int = 20) -> None:
         typer.echo(f"    {row['title']}")
         for res in store.resources(row["id"]):
             typer.echo(f"      [{res['type']}] {res['title']}")
+
+
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", help="Address to listen on."),
+    port: int = typer.Option(8765, help="Port to listen on."),
+) -> None:
+    """Run the local API the desktop app talks to."""
+    from juice.server import serve as run_server
+
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        typer.secho("Warning: listening beyond this machine.", fg=typer.colors.YELLOW, err=True)
+    token = os.environ.get("JUICE_SERVER_TOKEN") or None
+    typer.echo(f"Juice API on http://{host}:{port} (token {'set' if token else 'off'})")
+    run_server(host, port, token)
+
+
+@config_app.command("show")
+def config_show() -> None:
+    """Show every setting, its value and where it came from."""
+    typer.echo(f"File: {config_path()}")
+    for key in SETTINGS:
+        typer.echo(f"  {key:<24} {setting(key) or '(home folder)'}  [{setting_source(key)}]")
+
+
+@config_app.command("set")
+def config_set(
+    key: str = typer.Argument(..., help=", ".join(SETTINGS)),
+    value: str = typer.Argument(..., help="New value. Use \"\" to clear it."),
+) -> None:
+    """Save a setting, e.g. `juice config set openai_compat_base_url http://host:8080/v1`."""
+    try:
+        save_config({key: value})
+    except KeyError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(f"{key} = {setting(key)}  [{setting_source(key)}]")
 
 
 @auth_app.command("set")

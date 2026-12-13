@@ -44,6 +44,9 @@ class AnthropicProvider(Provider):
     def add_user_message(self, text: str) -> None:
         self._messages.append({"role": "user", "content": text})
 
+    def add_assistant_text(self, text: str) -> None:
+        self._messages.append({"role": "assistant", "content": text})
+
     def step(self, tools: list[ToolSpec]) -> Turn:
         params: dict[str, Any] = {
             "model": self.model,

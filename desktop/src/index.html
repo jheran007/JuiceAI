@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Juice.lab</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <header class="bar" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region>
+      <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="logo" data-tauri-drag-region>Juice<span>.lab</span></span>
+    </div>
+    <div class="heading" data-tauri-drag-region>
+      <span id="chat-title" data-tauri-drag-region>Juice.lab</span>
+      <span id="chat-sub" data-tauri-drag-region>Starting the agent…</span>
+    </div>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Model provider">
+        <button id="seg-claude" type="button">Claude</button>
+        <button id="seg-local" type="button">Local</button>
+      </div>
+      <div class="picker">
+        <button id="model-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Choose model">
+          <span class="pick-label"><span id="model-dot" class="dot"></span><span id="model-name">…</span></span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        <div id="model-menu" class="menu" role="listbox" hidden></div>
+      </div>
+      <button id="settings-btn" class="icon-btn" type="button" aria-label="Settings">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+      <button id="new-btn" class="icon-btn" type="button" aria-label="New chat" title="New chat (⌘N)">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="panes">
+    <nav class="side" aria-label="Chats">
+      <label class="search">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="search" placeholder="Search chats" aria-label="Search chats">
+      </label>
+      <span class="label">Recent</span>
+      <div id="chat-list" class="chat-list"></div>
+      <div class="me">
+        <span class="avatar" aria-hidden="true">J</span>
+        <span class="me-text">
+          <span class="me-name">Juice</span>
+          <span class="me-sub" id="status"><span class="status-dot"></span>Connecting…</span>
+        </span>
+      </div>
+    </nav>
+
+    <main class="conv">
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <form id="composer" class="composer">
+        <label class="compose-box">
+          <textarea id="input" rows="1" placeholder="Ask the agent to do something in the lab" aria-label="Message"></textarea>
+          <button id="send" type="submit" aria-label="Send">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+        </label>
+      </form>
+    </main>
+
+    <aside class="insp" aria-label="In this chat">
+      <div class="insp-head"><span>In this chat</span><span id="insp-count">0 items</span></div>
+      <div id="insp-body"></div>
+    </aside>
+  </div>
+</div>
+
+<dialog id="settings" class="sheet">
+  <form method="dialog" id="settings-form">
+    <h2>Settings</h2>
+    <p class="hint">Saved in Juice's own config file, so they work no matter how the app is opened.</p>
+    <label class="field"><span>Local model server (OpenAI-compatible URL)</span>
+      <input id="set-local-url" placeholder="http://localhost:11434/v1" spellcheck="false" autocomplete="off">
+      <small id="set-local-src"></small></label>
+    <label class="field"><span>Folder the agent may read</span>
+      <input id="set-workspace" placeholder="Your home folder" spellcheck="false" autocomplete="off"></label>
+    <h3>API keys <small>stored in your OS keychain, never shown again</small></h3>
+    <label class="field"><span>Anthropic API key <em id="key-anthropic"></em></span>
+      <input id="set-anthropic" type="password" placeholder="Leave blank to keep" autocomplete="off"></label>
+    <label class="field"><span>Local server API key <em id="key-local"></em></span>
+      <input id="set-local-key" type="password" placeholder="Leave blank to keep" autocomplete="off"></label>
+    <p class="hint" id="set-datadir"></p>
+    <div class="sheet-actions">
+      <button value="cancel" type="submit" class="ghost">Cancel</button>
+      <button id="settings-save" value="save" type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>
