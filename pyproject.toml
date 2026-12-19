@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-    "anthropic>=0.75",
+    "anthropic>=2.21.0",
     "openai>=1.50",
     "typer>=0.12",
     "pydantic>=2.7",
