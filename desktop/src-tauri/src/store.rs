@@ -74,7 +74,7 @@ impl Default for Settings {
                 p("Shell", ""),
                 p("Ollama", "ollama list"),
                 p("Hermes", "hermes"),
-                p("Juice agent", "juice --help"),
+                p("Juice chat", "juice chat"),
             ],
             start_folder: "~".into(),
             font_size: default_font_size(),

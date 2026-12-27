@@ -403,7 +403,7 @@ function fakeBackend() {
     { id: "c3", title: "Ollama · ollama list", preset: "Ollama", command: "ollama list", cwd: "/Users/juice", started_at: now - 3 * 86400e3, ended_at: now - 3 * 86400e3, exit_code: 0, resources: [] },
   ];
   const logs = { a1: "\x1b[38;5;173m✻\x1b[0m \x1b[1mWelcome to Claude Code!\x1b[0m\r\n\r\n> open a PR for the desktop app\r\n\r\n\x1b[32m●\x1b[0m Opened https://github.com/jheran007/JuiceAI/pull/5\r\n" };
-  let settings = { presets: [{ name: "Claude Code", command: "claude" }, { name: "Shell", command: "" }, { name: "Ollama", command: "ollama list" }, { name: "Hermes", command: "hermes" }, { name: "Juice agent", command: "juice --help" }], start_folder: "~", font_size: 13 };
+  let settings = { presets: [{ name: "Claude Code", command: "claude" }, { name: "Shell", command: "" }, { name: "Ollama", command: "ollama list" }, { name: "Hermes", command: "hermes" }, { name: "Juice chat", command: "juice chat" }], start_folder: "~", font_size: 13 };
   const live = new Set();
   const streams = {};
   return {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 import anthropic
@@ -29,6 +30,10 @@ SYSTEM_PROMPT = (
 )
 
 
+def system_prompt() -> str:
+    return f"{SYSTEM_PROMPT} Today is {date.today():%A %d %B %Y}."
+
+
 class AnthropicProvider(Provider):
     name = "claude"
 
@@ -39,6 +44,7 @@ class AnthropicProvider(Provider):
         api_key = get_secret("anthropic")
         # With no key, the SDK falls back to its own credential chain (e.g. `ant auth login`).
         self._client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
+        self._system = system_prompt()
         self._messages: list[dict[str, Any]] = []
 
     def add_user_message(self, text: str) -> None:
@@ -51,7 +57,7 @@ class AnthropicProvider(Provider):
         params: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
-            "system": SYSTEM_PROMPT,
+            "system": self._system,
             "messages": self._messages,
             "tools": [
                 {"name": t.name, "description": t.description, "input_schema": t.input_schema}

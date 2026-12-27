@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from juice.providers.base import Provider, ToolResult, Turn
 from juice.store import Store
@@ -78,6 +79,28 @@ def run_agent(
 
     text = turn.text if turn else ""
     return RunResult(text, max_steps, "step_limit", *totals)
+
+
+def replay(provider: Provider, messages: Iterable[Mapping[str, Any]]) -> None:
+    """Load a saved conversation (user prompts and answers, not tool output) into a provider.
+
+    Prompts that never got an answer, because the turn failed or was stopped, are left out.
+    """
+    prompt: str | None = None
+    answer: list[str] = []
+
+    def flush() -> None:
+        if prompt is not None and answer:
+            provider.add_user_message(prompt)
+            provider.add_assistant_text("\n\n".join(answer))
+
+    for m in messages:
+        if m["role"] == "user":
+            flush()
+            prompt, answer = m["content"], []
+        elif m["role"] == "assistant" and m["content"]:
+            answer.append(m["content"])
+    flush()
 
 
 def _record_resource(store: Store, chat_id: str, name: str, args: dict, is_error: bool) -> None:

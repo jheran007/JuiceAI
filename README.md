@@ -5,7 +5,7 @@ and Linux, talks to both Claude and local models (Ollama, LM Studio, llama-serve
 comes as **Juice.lab**, a desktop terminal launcher for Claude Code, Ollama, Hermes and
 other agent CLIs, plus its own `juice` command line agent.
 
-> Status: **v0.3**. The desktop launcher, agent loop and CLI work today; MCP tools,
+> Status: **v0.4**. The desktop launcher, terminal chat and web search work today; MCP tools,
 > workflows and the sandbox come next. See the [roadmap](docs/plan.md).
 
 ## Desktop app (Juice.lab)
@@ -38,9 +38,11 @@ folder (`~/Library/Application Support/lab.juice.desktop` on macOS). See
 
 ## What works now
 
-- `juice chat "<task>"` runs an agent loop with Claude or a local model.
-- Built-in, read-only tools: `read_file` and `list_dir` (limited to a workspace folder) and
-  `http_get` (public URLs only by default).
+- `juice chat` is an ongoing chat in the terminal; `juice chat "<task>"` runs one task. Both
+  work with Claude or a local model, and any chat can be picked up again later.
+- Built-in, read-only tools: `read_file` and `list_dir` (limited to a workspace folder),
+  `http_get` (public URLs only by default, web pages as plain text) and `web_search`
+  (through your own [SearXNG](https://docs.searxng.org/) server).
 - Every chat, message, tool call and token count is logged to a local SQLite file.
 - A `resources` table records links (and later PRs, artifacts and files) per chat, ready for
   the desktop app's inspector panel.
@@ -95,12 +97,16 @@ juice config show
 ## Usage
 
 ```bash
+juice chat                 # chat; /help lists the commands, Ctrl-C stops an answer
+juice chat --continue      # pick up the latest chat, or --resume <id>
 juice chat "Summarise README.md" -w .
 juice chat "What changed in the latest Ollama release?" -m claude:sonnet
 juice chat "List the files here and describe each" -m local:qwen3:32b -w ~/scripts
 juice models     # Claude aliases plus whatever your local server has
 juice chats      # recent chats and the resources each produced
 ```
+
+In your home folder, `juice chat` has no file tools unless you pass `-w <folder>`.
 
 Model strings: `claude` (Claude Opus 5.5), `claude:opus|sonnet|haiku|fable`, a full Claude
 model id after `claude:`, or `local:<model name>`.
@@ -114,7 +120,8 @@ An environment variable, if set, wins over the file.
 | Setting / variable | Default | Purpose |
 | --- | --- | --- |
 | `openai_compat_base_url` / `JUICE_OPENAI_COMPAT_BASE_URL` | `http://localhost:11434/v1` | Local model server |
-| `default_model` / `JUICE_DEFAULT_MODEL` | `claude` | Model for new chats in the app |
+| `default_model` / `JUICE_DEFAULT_MODEL` | `claude` | Model for new chats |
+| `searxng_url` / `JUICE_SEARXNG_URL` | unset | SearXNG server for `web_search` (needs `json` in its `search.formats`) |
 | `workspace` / `JUICE_WORKSPACE` | home folder | Folder the app's file tools may read |
 | `ANTHROPIC_API_KEY` | keychain | Claude API key |
 | `JUICE_HOME` | per-user data folder | Where `juice.db` lives |
