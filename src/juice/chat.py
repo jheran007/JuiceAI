@@ -9,11 +9,11 @@ from pathlib import Path
 import typer
 
 from juice.config import setting
-from juice.loop import replay, run_agent
+from juice.loop import RunResult, replay, run_agent
 from juice.providers import make_provider
 from juice.providers.base import Provider
 from juice.store import Store
-from juice.tools import default_tools
+from juice.tools import Tool, default_tools
 
 GREY = typer.colors.BRIGHT_BLACK
 HELP = """\
@@ -46,11 +46,16 @@ class ChatSession:
         latest: bool = False,
         max_steps: int = 30,
         effort: str = "high",
+        tools: list[Tool] | None = None,
+        title: str | None = None,
     ):
         self.store = store
         self.workspace = workspace
         self.max_steps = max_steps
         self.effort = effort
+        self.title = title
+        self.last: RunResult | None = None
+        self.error = ""
         self.chat_id: str | None = None
         self._streaming = False
         saved = None
@@ -63,7 +68,7 @@ class ChatSession:
             if saved is None:
                 raise ChatError("There is no earlier chat to continue.")
         self.provider = self._make(model or (saved["model"] if saved else setting("default_model")))
-        self.tools = default_tools(workspace)
+        self.tools = default_tools(workspace) if tools is None else tools
         if saved:
             self.chat_id = saved["id"]
             replay(self.provider, store.messages(saved["id"]))
@@ -97,9 +102,10 @@ class ChatSession:
     def send(self, prompt: str) -> bool:
         """Run one message to its answer. Returns False if it failed or was stopped."""
         if self.chat_id is None:
-            self.chat_id = self.store.new_chat(prompt, self.model)
+            self.chat_id = self.store.new_chat(self.title or prompt, self.model)
         mark = self.provider.checkpoint()
         self._streaming = False
+        self.last, self.error = None, ""
         try:
             result = run_agent(
                 self.provider,
@@ -116,6 +122,7 @@ class ChatSession:
             return False
         except Exception as exc:  # noqa: BLE001 - show a clean message instead of a traceback
             self.provider.rollback(mark)
+            self.error = f"{type(exc).__name__}: {exc}"
             typer.secho(
                 f"\nError from {self.provider.name}: {type(exc).__name__}: {exc}",
                 fg=typer.colors.RED,
@@ -124,6 +131,7 @@ class ChatSession:
             if "context" in str(exc).lower():
                 typer.echo("This chat may be too long for the model. /new starts a fresh one.")
             return False
+        self.last = result
         typer.secho(
             f"\n[{self.provider.model} · {result.steps} steps · {result.input_tokens} in /"
             f" {result.output_tokens} out tokens · stop: {result.stop} · chat {self.chat_id}]",
