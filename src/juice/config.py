@@ -74,6 +74,11 @@ SETTINGS: dict[str, dict[str, Any]] = {
         "default": "",
         "help": "Folder the file tools may read in the desktop app (empty = your home folder)",
     },
+    "searxng_url": {
+        "env": "JUICE_SEARXNG_URL",
+        "default": "",
+        "help": "SearXNG server for web search, with JSON output enabled (empty = no web search)",
+    },
 }
 
 

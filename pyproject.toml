@@ -1,6 +1,6 @@
 [project]
 name = "juice"
-version = "0.3.0"
+version = "0.4.0"
 description = "Juice: a cross-platform homelab AI agent harness (Claude + local models, MCP tools, desktop chat app)"
 readme = "README.md"
 license = "MIT"

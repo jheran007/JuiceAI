@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
@@ -19,10 +18,7 @@ from juice.config import (
     setting,
     setting_source,
 )
-from juice.loop import run_agent
-from juice.providers import make_provider
 from juice.store import Store
-from juice.tools import default_tools
 
 app = typer.Typer(help="Juice: a homelab AI agent harness.", no_args_is_help=True)
 auth_app = typer.Typer(help="Store API keys in the OS keychain.")
@@ -43,43 +39,49 @@ def version() -> None:
 
 @app.command()
 def chat(
-    prompt: str = typer.Argument(..., help="What you want the agent to do."),
+    prompt: str = typer.Argument(None, help="A task to run once. Leave out to chat."),
     model: str = typer.Option(
-        "claude", "--model", "-m", help="claude, claude:sonnet, claude:haiku, or local:<model>"
+        None,
+        "--model",
+        "-m",
+        help="claude, claude:sonnet, claude:haiku, or local:<model>"
+        " (default: the default_model setting)",
     ),
     workspace: Path = typer.Option(
-        Path("."), "--workspace", "-w", help="Folder the file tools may read."
+        None,
+        "--workspace",
+        "-w",
+        help="Folder the file tools may read (default: this folder, unless it is your home folder)",
     ),
-    max_steps: int = typer.Option(12, help="Stop after this many model turns."),
+    resume: str = typer.Option(None, "--resume", "-r", help="Continue a saved chat by its id."),
+    last: bool = typer.Option(False, "--continue", "-c", help="Continue your latest chat."),
+    max_steps: int = typer.Option(None, help="Model turns per message (default 12, 30 in a chat)"),
     effort: str = typer.Option("high", help="Claude effort: low, medium, high, xhigh, max."),
 ) -> None:
-    """Run one task with the agent and print the answer."""
-    provider = make_provider(model, effort=effort)
-    store = _store()
-    chat_id = store.new_chat(prompt, f"{provider.name}:{provider.model}")
+    """Chat with the agent, or give it one task and print the answer."""
+    from juice.chat import ChatError, ChatSession, run_interactive
 
-    def on_event(kind: str, text: str) -> None:
-        if kind == "tool":
-            call = json.loads(text)
-            typer.secho(f"  > {call['name']} {call['arguments']}", fg=typer.colors.BRIGHT_BLACK)
-
+    # From a launcher the current folder is often the home folder. Reading all of it is a big
+    # thing to hand an agent that also browses the web, so that has to be asked for with -w.
+    if workspace is None and Path.cwd().resolve() != Path.home().resolve():
+        workspace = Path(".")
     try:
-        result = run_agent(
-            provider, prompt, default_tools(workspace), store, chat_id, max_steps, on_event
+        session = ChatSession(
+            _store(),
+            model=model,
+            workspace=workspace,
+            chat_id=resume,
+            latest=last,
+            max_steps=max_steps or (30 if prompt is None else 12),
+            effort=effort,
         )
-    except Exception as exc:  # noqa: BLE001 - show a clean message instead of a traceback
-        typer.secho(
-            f"Error from {provider.name}: {type(exc).__name__}: {exc}",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(1) from exc
-    typer.echo(result.text)
-    typer.secho(
-        f"\n[{provider.model} · {result.steps} steps · {result.input_tokens} in /"
-        f" {result.output_tokens} out tokens · stop: {result.stop} · chat {chat_id}]",
-        fg=typer.colors.BRIGHT_BLACK,
-    )
+    except (ChatError, ValueError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(2) from exc
+    if prompt is None:
+        run_interactive(session)
+    elif not session.send(prompt):
+        raise typer.Exit(1)
 
 
 @app.command()

@@ -8,6 +8,7 @@ The agent loop only sees neutral `ToolCall`, `ToolResult` and `Turn` objects.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -52,6 +53,10 @@ class Provider(ABC):
 
     name: str
     model: str
+    # Set to receive answer text while it is being written. Providers that cannot stream
+    # ignore it; the full text is always in the returned Turn.
+    on_text: Callable[[str], None] | None = None
+    _messages: list[Any]
 
     @abstractmethod
     def add_user_message(self, text: str) -> None: ...
@@ -66,3 +71,12 @@ class Provider(ABC):
     def add_assistant_text(self, text: str) -> None:
         """Replay an earlier assistant answer (used to resume a saved chat)."""
         raise NotImplementedError
+
+    def checkpoint(self) -> int:
+        """Mark this point in the conversation, for `rollback`."""
+        return len(self._messages)
+
+    def rollback(self, mark: int) -> None:
+        """Forget everything after `mark`, so a failed or stopped turn leaves no half-finished
+        tool call behind (servers reject a history that contains one)."""
+        del self._messages[mark:]

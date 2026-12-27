@@ -32,7 +32,7 @@ from juice.config import (
     setting_source,
     workspace,
 )
-from juice.loop import run_agent
+from juice.loop import replay, run_agent
 from juice.providers import make_provider
 from juice.providers.base import Provider
 from juice.store import Store
@@ -176,18 +176,7 @@ def create_app(
         if cached and cached[0] == model:
             return cached[1]
         provider = provider_factory(model)
-        # Replay the saved conversation (user prompts and final answers) into the new provider.
-        pending: list[str] = []
-        for m in store.messages(chat_id):
-            if m["role"] == "user":
-                if pending:
-                    provider.add_assistant_text("\n\n".join(pending))
-                    pending = []
-                provider.add_user_message(m["content"])
-            elif m["role"] == "assistant" and m["content"]:
-                pending.append(m["content"])
-        if pending:
-            provider.add_assistant_text("\n\n".join(pending))
+        replay(provider, store.messages(chat_id))
         providers[chat_id] = (model, provider)
         return provider
 

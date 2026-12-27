@@ -42,6 +42,7 @@ def test_list_dir(tmp_path: Path):
         "http://127.0.0.1/",
         "http://localhost:8080/",
         "http://169.254.169.254/latest",
+        "http://100.100.1.2/",
     ],
 )
 def test_check_url_blocks_unsafe(url, monkeypatch):
