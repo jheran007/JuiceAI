@@ -10,7 +10,11 @@ rather than a public issue.
 - **No secrets in the repo.** Keys come from environment variables or the OS keychain.
   `.env` files are git-ignored, and CI runs a secret scan (gitleaks) on every push and PR.
 - **Read-only tools by default.** Juice ships only `read_file`, `list_dir`, `http_get`
-  and `web_search`. Nothing can write, delete or run commands yet.
+  and `web_search` in chats. Nothing can delete or run commands yet.
+- **Writing only in saved jobs, only where listed.** A job's settings name the exact files or
+  folders it may write. Only `.md` and `.txt` files are allowed, and the old version is
+  copied to a backup folder before each change. A job runs without anyone watching and may
+  read the web, so give it a workspace that holds only what it needs.
 - **Workspace jail.** File tools resolve paths and refuse anything outside the workspace
   folder, including `..` and symlink escapes.
 - **No LAN probing by default.** `http_get` allows only http/https, checks every redirect,

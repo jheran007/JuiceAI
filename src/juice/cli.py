@@ -25,6 +25,8 @@ auth_app = typer.Typer(help="Store API keys in the OS keychain.")
 app.add_typer(auth_app, name="auth")
 config_app = typer.Typer(help="Show or change saved settings (config.json).")
 app.add_typer(config_app, name="config")
+job_app = typer.Typer(help="Run saved jobs, now or on a schedule. `juice jobs` lists them.")
+app.add_typer(job_app, name="job")
 
 
 def _store() -> Store:
@@ -162,3 +164,78 @@ def auth_clear(provider: str) -> None:
     """Remove a saved API key."""
     delete_secret(provider)
     typer.echo(f"Removed {provider} key.")
+
+
+# ---- Jobs ----------------------------------------------------------------------------------
+
+
+@app.command("jobs")
+def jobs_list() -> None:
+    """List saved jobs, when they run and how the last run went."""
+    from juice.jobs import JobError, is_scheduled, job_names, jobs_dir, last_run, load_job
+
+    names = job_names()
+    if not names:
+        typer.echo(f"No jobs yet. Put <name>.toml and <name>.md in {jobs_dir()}")
+    for name in names:
+        try:
+            job = load_job(name)
+        except JobError as exc:
+            typer.echo(f"{name}  (broken: {exc})")
+            continue
+        when = f"{job.days} at {job.at}" if is_scheduled(name) else "not scheduled"
+        last = last_run(name)
+        result = "never run"
+        if last:
+            result = f"last run {last['at']}: " + ("finished" if last["ok"] else last["problem"])
+        typer.echo(f"{name}  {when}  {result}")
+
+
+def _job_or_exit(action):
+    from juice.jobs import JobError
+
+    try:
+        return action()
+    except JobError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(2) from exc
+
+
+@job_app.command("run")
+def job_run(name: str) -> None:
+    """Run a saved job now."""
+    from juice.jobs import load_job, run_job
+
+    job = _job_or_exit(lambda: load_job(name))
+    if not run_job(job, _store()):
+        raise typer.Exit(1)
+
+
+@job_app.command("last")
+def job_last(name: str) -> None:
+    """Print the report of a job's last run."""
+    from juice.jobs import last_run
+
+    last = last_run(name)
+    if not last:
+        typer.secho(f"{name} has not run yet.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
+    typer.echo(Path(last["report"]).read_text(encoding="utf-8"))
+
+
+@job_app.command("schedule")
+def job_schedule(name: str) -> None:
+    """Run a job at the `at` and `days` in its settings (macOS)."""
+    from juice.jobs import load_job, schedule
+
+    job = _job_or_exit(lambda: load_job(name))
+    _job_or_exit(lambda: schedule(job))
+    typer.echo(f"{name} runs {job.days} at {job.at}.")
+
+
+@job_app.command("unschedule")
+def job_unschedule(name: str) -> None:
+    """Stop running a job on its schedule. The job itself stays."""
+    from juice.jobs import unschedule
+
+    typer.echo(f"{name} is off the schedule." if unschedule(name) else f"{name} was not scheduled.")

@@ -43,6 +43,7 @@ folder (`~/Library/Application Support/lab.juice.desktop` on macOS). See
 - Built-in, read-only tools: `read_file` and `list_dir` (limited to a workspace folder),
   `http_get` (public URLs only by default, web pages as plain text) and `web_search`
   (through your own [SearXNG](https://docs.searxng.org/) server).
+- Saved jobs: instructions the agent runs by itself, by hand or on a schedule.
 - Every chat, message, tool call and token count is logged to a local SQLite file.
 - A `resources` table records links (and later PRs, artifacts and files) per chat, ready for
   the desktop app's inspector panel.
@@ -110,6 +111,33 @@ In your home folder, `juice chat` has no file tools unless you pass `-w <folder>
 
 Model strings: `claude` (Claude Opus 5.5), `claude:opus|sonnet|haiku|fable`, a full Claude
 model id after `claude:`, or `local:<model name>`.
+
+## Jobs
+
+A job is a prompt the agent runs on its own. Put two files in the `jobs` folder of Juice's
+data folder (`juice jobs` prints the path), for example `morning.md` with the instructions
+and `morning.toml`:
+
+```toml
+workspace = "~/Notes"               # the only folder its file tools can read
+write = ["tracker.md", "drafts/"]   # what it may write; leave out for read-only
+tools = ["job_boards"]              # optional extra tools
+max_steps = 60
+at = "07:00"                        # local time
+days = "mon-fri"
+```
+
+```bash
+juice job run morning         # run it now
+juice job schedule morning    # run it at the time above (macOS; the Mac must be on)
+juice job last morning        # read the last report
+```
+
+Every run starts a new chat and leaves a report in the workspace's `reports` folder.
+
+The `job_boards` tools search open positions on company boards through the public feeds of
+Greenhouse, Lever, Ashby and Workday. List the companies in `job-boards.txt` in the
+workspace, one per line: `greenhouse gitlab GitLab` or `workday acme.wd5/Careers Acme Bank`.
 
 ## Configuration
 
